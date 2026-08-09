@@ -22,6 +22,6 @@ describe("determinism", () => {
     // when the renderer or geometry intentionally changes.
     const svg = renderInterchange(generateInterchange({ n: 8, seed: 1, placement: "even" }));
     const hash = createHash("sha256").update(svg).digest("hex").slice(0, 16);
-    expect(hash).toBe("0a23649a5e696bb6");
+    expect(hash).toBe("ec40b017dde3f6c3");
   });
 });

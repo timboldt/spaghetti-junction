@@ -37,10 +37,10 @@ export function defaultParams(n: number): GeomParams {
     casing: 1.4,
     bridgeGap: 2.4,
     stubLength: 26,
-    slotSpacing: 16,
+    slotSpacing: 30,
     loopTurnThreshold: (140 * Math.PI) / 180,
     loopRadius: 24,
-    rMinCurve: 4,
+    rMinCurve: 3,
     minCrossingAngle: (15 * Math.PI) / 180,
     minNodeSeparation: 34,
   };

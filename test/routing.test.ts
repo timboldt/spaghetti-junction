@@ -35,10 +35,11 @@ describe("routing (flat topology, tree-guided geometry)", () => {
     for (const corridor of ic.corridors) {
       const ab = byMovement.get(corridor.ab)!;
       const ba = byMovement.get(corridor.ba)!;
-      // Sample the midpoint of each curve; a "follows itself" pair should have its
-      // two directions' midpoints much closer together than the corridor is long.
-      const midAB = ab.evalCubic(Math.floor(ab.cubics.length / 2), 0.5);
-      const midBA = ba.evalCubic(Math.floor(ba.cubics.length / 2), 0.5);
+      // Sample the arc-length midpoint of each curve; a "follows itself" pair
+      // should have its two directions' midpoints much closer together than the
+      // corridor is long.
+      const midAB = ab.pointAtLength(ab.length() / 2).point;
+      const midBA = ba.pointAtLength(ba.length() / 2).point;
       const corridorSpan = dist(ic.roads[corridor.a]!.anchor, ic.roads[corridor.b]!.anchor);
       expect(dist(midAB, midBA)).toBeLessThan(0.6 * corridorSpan + 60);
     }

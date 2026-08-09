@@ -3,7 +3,7 @@ import type { Interchange } from "../gen/generate";
 import type { GrowthTree } from "../gen/tree";
 import type { GeomParams } from "./params";
 import { RampPath } from "./path";
-import { add, angleOf, dist, dot, len, mul, norm, rightOf, sub } from "./vec";
+import { add, angleOf, dist, dot, len, lerp, mul, norm, rightOf, sub } from "./vec";
 
 export interface RoutedRamp {
   movement: MovementId;
@@ -129,14 +129,14 @@ export function routeInterchange(ic: Interchange): Routed {
     if (hard) {
       path = buildLoop(peel, departTangent, join, arriveTangent, departTurn, params);
     } else {
-      path = buildBiasedBlend(peel, departTangent, join, arriveTangent, orderedInterior);
+      path = buildBend(peel, departTangent, join, arriveTangent, orderedInterior);
     }
 
     let maxK = Math.max(...path.curvatureSamples());
-    for (let iter = 0; iter < 10 && maxK > 1 / params.rMinCurve; iter++) {
-      path = hard
-        ? buildLoop(peel, departTangent, join, arriveTangent, departTurn, params)
-        : buildBiasedBlend(peel, departTangent, join, arriveTangent, orderedInterior, 1 + 0.35 * (iter + 1));
+    for (let iter = 0; iter < 8 && !hard && maxK > 1 / params.rMinCurve; iter++) {
+      // Damp the bend point's pull toward the chord each round: the endpoint
+      // tangents never move, so this only softens the curve, never kinks it.
+      path = buildBend(peel, departTangent, join, arriveTangent, orderedInterior, 1 - 0.12 * (iter + 1));
       maxK = Math.max(...path.curvatureSamples());
     }
     if (maxK > 1 / params.rMinCurve) {
@@ -152,39 +152,43 @@ export function routeInterchange(ic: Interchange): Routed {
 }
 
 /**
- * A single tangent-matched cubic from p0 to p1, gently pulled toward the tree
- * path's interior waypoints rather than forced through them exactly — far more
- * forgiving of a detour hub than strict interpolation, while still bending the
- * curve to read as "following the grown network." `handleScale` widens the
- * tangent handles and softens the pull; the repair loop raises it to tame outliers.
+ * A curve from p0 to p1 whose departure and arrival exactly match t0/t1 (so it
+ * leaves and joins the road parallel to it, like a real ramp — never kinked), bent
+ * through one point pulled toward the tree path's interior waypoints. Locking the
+ * end tangents this way, rather than nudging their control handles, is what keeps
+ * the bend entirely in the *middle* of the curve; `weight` (damped by the repair
+ * loop) softens how far that bend point is pulled off the direct chord.
  */
-function buildBiasedBlend(p0: Vec, t0: Vec, p1: Vec, t1: Vec, interior: Vec[], handleScale = 1): RampPath {
-  const chordLen = dist(p0, p1);
-  const h = Math.min(0.48, 0.3 * handleScale) * chordLen;
-  let c1 = add(p0, mul(norm(t0), h));
-  let c2 = sub(p1, mul(norm(t1), h));
-  if (interior.length > 0) {
-    const sum = interior.reduce((acc, p) => add(acc, p), { x: 0, y: 0 });
-    const centroid = mul(sum, 1 / interior.length);
-    const pull = Math.min(0.42, 0.45 / handleScale);
-    c1 = add(c1, mul(sub(centroid, c1), pull));
-    c2 = add(c2, mul(sub(centroid, c2), pull));
-  }
-  return new RampPath([{ p0, p1: c1, p2: c2, p3: p1 }]);
+function buildBend(p0: Vec, t0: Vec, p1: Vec, t1: Vec, interior: Vec[], weight = 1): RampPath {
+  if (interior.length === 0) return RampPath.blend(p0, t0, p1, t1, 0.42);
+  const sum = interior.reduce((acc, p) => add(acc, p), { x: 0, y: 0 });
+  const centroid = mul(sum, 1 / interior.length);
+  const chordMid = lerp(p0, p1, 0.5);
+  const bend = add(chordMid, mul(sub(centroid, chordMid), weight));
+  return RampPath.throughPoints([p0, bend, p1], t0, t1);
 }
 
-/** Keep only waypoints that make strictly increasing progress from `start` toward
- *  `end` along the direct chord, so a hub that's a sideways detour for this
- *  particular pair gets skipped rather than forcing a near-reversal to touch it. */
+/**
+ * Keep only waypoints that make strictly increasing progress from `start` toward
+ * `end` along the direct chord *and* stay reasonably close to it — a hub that's a
+ * sideways or overshooting detour for this particular pair (it primarily serves
+ * other roads) gets skipped rather than forcing the curve wildly off its own path.
+ * Progress alone isn't enough to catch this: a point can score "forward" progress
+ * while sitting far off to the side, which is exactly what a detour hub does.
+ */
 function monotoneProgress(start: Vec, end: Vec, pts: Vec[]): Vec[] {
   const chord = sub(end, start);
   const chordLen = len(chord) || 1;
   const dir = mul(chord, 1 / chordLen);
+  const perp = rightOf(dir);
+  const maxSide = 0.55 * chordLen + 50;
   let last = 0;
   const kept: Vec[] = [];
   for (const p of pts) {
-    const progress = dot(sub(p, start), dir);
-    if (progress > last + 1e-6) {
+    const rel = sub(p, start);
+    const progress = dot(rel, dir);
+    const side = Math.abs(dot(rel, perp));
+    if (progress > last + 1e-6 && progress < chordLen * 1.15 && side < maxSide) {
       kept.push(p);
       last = progress;
     }
@@ -197,18 +201,22 @@ function turnAngle(a: Vec, b: Vec): number {
 }
 
 /**
- * A near-reversal ramp: instead of forcing a tight direct curve, loop most of the
- * way around before merging — the classic cloverleaf leaf.
+ * A near-reversal ramp: instead of forcing a tight direct curve, loop the *other*
+ * way around before merging — the classic cloverleaf leaf. To end up facing the
+ * same relative direction as a direct turn of `turn` radians would, but via the
+ * long way round, the loop must sweep exactly `turn` minus a full circle in
+ * turn's own sign — never more than one full revolution, by construction.
  */
 function buildLoop(p0: Vec, t0: Vec, p1: Vec, t1: Vec, turn: number, params: GeomParams): RampPath {
-  const sign = turn > 0 ? 1 : -1;
+  const turnSign = turn >= 0 ? 1 : -1;
+  const sweep = turn - turnSign * 2 * Math.PI;
+  const sweepSign = sweep >= 0 ? 1 : -1;
   const r = params.loopRadius;
-  const center = add(p0, mul(rightOf(t0), sign * r));
+  const center = add(p0, mul(rightOf(t0), sweepSign * r));
   const startAngle = angleOf(center, p0);
-  const sweep = sign * (2 * Math.PI - 0.85);
   const endAngle = startAngle + sweep;
   const arc = RampPath.arc(center, r, startAngle, endAngle);
-  const endTangent = { x: -Math.sin(endAngle) * sign, y: Math.cos(endAngle) * sign };
+  const endTangent = { x: -Math.sin(endAngle) * sweepSign, y: Math.cos(endAngle) * sweepSign };
   const finish = RampPath.blend(arc.end, endTangent, p1, t1, 0.4);
   return RampPath.join(arc, finish);
 }

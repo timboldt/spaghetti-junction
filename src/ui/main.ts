@@ -19,7 +19,7 @@ function configFromHash(): UiConfig {
   return {
     n: clamp(Number(p.get("n") ?? 8), 2, 12),
     seed: Number(p.get("seed") ?? 1) >>> 0,
-    placement: p.get("placement") === "random" ? "random" : "even",
+    placement: p.get("placement") === "even" ? "even" : "random",
     uTurns: p.get("uturns") === "1",
     labels: p.get("labels") !== "0",
     debug: p.get("debug") === "1",

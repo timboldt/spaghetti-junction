@@ -28,6 +28,6 @@ describe("determinism", () => {
       generateInterchange({ n: 8, seed: 1, placement: "even", uTurns: false }),
     );
     const hash = createHash("sha256").update(svg).digest("hex").slice(0, 16);
-    expect(hash).toBe("3c449c5c38cdc553");
+    expect(hash).toBe("fe41d865485931d4");
   });
 });

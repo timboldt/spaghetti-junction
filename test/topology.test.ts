@@ -51,20 +51,20 @@ describe("topology generator", () => {
     }
   });
 
-  it("assigns no two ramps with overlapping angular intervals to the same radius", () => {
+  it("assigns no two corridors with overlapping angular intervals to the same radius", () => {
     for (const n of [6, 8, 12]) {
       const ic = generateInterchange({ n, seed: 3, placement: "even", uTurns: false });
-      const specs = ic.specs;
-      for (let a = 0; a < specs.length; a++) {
-        for (let b = a + 1; b < specs.length; b++) {
-          const sa = specs[a]!;
-          const sb = specs[b]!;
-          if (sa.radius !== sb.radius) continue;
+      const cs = ic.corridors;
+      for (let a = 0; a < cs.length; a++) {
+        for (let b = a + 1; b < cs.length; b++) {
+          const ca = cs[a]!;
+          const cb = cs[b]!;
+          if (ca.radius !== cb.radius) continue;
           // Same radius: intervals must be disjoint on the circle.
-          const gapAB = ((sb.interval.start - sa.interval.start) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-          const gapBA = ((sa.interval.start - sb.interval.start) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-          const disjoint = gapAB >= sa.interval.span && gapBA >= sb.interval.span;
-          expect(disjoint, `movements ${a} and ${b} share radius with overlapping arcs`).toBe(true);
+          const gapAB = ((cb.interval.start - ca.interval.start) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+          const gapBA = ((ca.interval.start - cb.interval.start) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+          const disjoint = gapAB >= ca.interval.span && gapBA >= cb.interval.span;
+          expect(disjoint, `corridors ${a} and ${b} share radius with overlapping arcs`).toBe(true);
         }
       }
     }

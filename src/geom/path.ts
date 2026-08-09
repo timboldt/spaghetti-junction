@@ -118,6 +118,33 @@ export class RampPath {
     return { pts, s };
   }
 
+  /**
+   * Parallel curve at signed distance `d` (positive = right of travel direction).
+   * Built by offsetting decimated flattened samples along their normals.
+   */
+  offset(d: number): RampPath {
+    const { pts, s } = this.flatten();
+    const targetSpacing = 8;
+    const picked: Vec[] = [];
+    let nextS = 0;
+    for (let i = 0; i < pts.length; i++) {
+      if (i === 0 || i === pts.length - 1 || s[i]! >= nextS) {
+        picked.push(pts[i]!);
+        nextS = s[i]! + targetSpacing;
+      }
+    }
+    const out: Vec[] = picked.map((p, i) => {
+      const prev = picked[Math.max(0, i - 1)]!;
+      const next = picked[Math.min(picked.length - 1, i + 1)]!;
+      const tx = next.x - prev.x;
+      const ty = next.y - prev.y;
+      const len = Math.hypot(tx, ty) || 1;
+      // rightOf(tangent) in SVG coords: (-ty, tx)/len
+      return { x: p.x + (-ty / len) * d, y: p.y + (tx / len) * d };
+    });
+    return RampPath.fromPoints(out);
+  }
+
   /** Sampled curvature values along the path (1/radius). */
   curvatureSamples(perCubic = 16): number[] {
     const out: number[] = [];

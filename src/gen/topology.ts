@@ -8,7 +8,7 @@ import type {
   Road,
   Side,
 } from "../core/types";
-import type { RampSpec } from "../geom/bands";
+import type { RampSpec } from "../geom/corridors";
 
 export interface CombSlot {
   movement: MovementId;
@@ -70,7 +70,7 @@ export function buildTopology(
       let prev = source;
       for (let t = 0; t < departing.length; t++) {
         const mid = departing[t]!;
-        const side = specs[mid]!.side;
+        const side = specs[mid]!.sideAtFrom;
         if (t < departing.length - 1) {
           const d = b.diverge(side);
           b.edge(prev, d);
@@ -91,7 +91,7 @@ export function buildTopology(
       let next = sink;
       for (let t = 0; t < arriving.length; t++) {
         const mid = arriving[t]!;
-        const side = specs[mid]!.side;
+        const side = specs[mid]!.sideAtTo;
         if (t < arriving.length - 1) {
           const m = b.merge(side);
           b.edge(m, next);

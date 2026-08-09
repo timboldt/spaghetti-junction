@@ -12,15 +12,35 @@ const LABELS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 export function placeRoads(cfg: GenConfig, params: GeomParams): Road[] {
   const { n, placement } = cfg;
   const rng = new Rng(cfg.seed);
-  const spacing = (2 * Math.PI) / n;
   const angles: number[] = [];
-  for (let k = 0; k < n; k++) {
-    let phi = -Math.PI / 2 + k * spacing;
-    if (placement === "random") {
-      // ±0.25·spacing jitter keeps adjacent roads at least half a slot apart.
-      phi += rng.range(-0.25 * spacing, 0.25 * spacing);
+  if (placement === "even") {
+    for (let k = 0; k < n; k++) {
+      angles.push(normalizeAngle(-Math.PI / 2 + k * (2 * Math.PI) / n));
     }
-    angles.push(normalizeAngle(phi));
+  } else {
+    // Uneven ring: sample gap weights, then pull any too-tight gap up to a floor so
+    // adjacent combs never collide. Some roads cluster, others stand apart.
+    const gaps: number[] = [];
+    for (let k = 0; k < n; k++) gaps.push(0.3 + Math.pow(rng.next(), 1.6) * 1.9);
+    const floor = 0.42;
+    for (let pass = 0; pass < 4; pass++) {
+      const total = gaps.reduce((s, g) => s + g, 0);
+      let deficit = 0;
+      for (let k = 0; k < n; k++) {
+        const scaled = (gaps[k]! / total) * n;
+        if (scaled < floor) {
+          deficit += floor - scaled;
+          gaps[k] = (floor / n) * total;
+        }
+      }
+      if (deficit === 0) break;
+    }
+    const total = gaps.reduce((s, g) => s + g, 0);
+    let phi = rng.range(0, 2 * Math.PI);
+    for (let k = 0; k < n; k++) {
+      angles.push(normalizeAngle(phi));
+      phi += (gaps[k]! / total) * 2 * Math.PI;
+    }
   }
 
   return angles.map((phi, index) => {

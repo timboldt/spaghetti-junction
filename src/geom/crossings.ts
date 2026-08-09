@@ -1,18 +1,13 @@
 import type { Vec } from "../core/types";
 import type { Polyline } from "./path";
-import type { Routed } from "./routing";
 
+/** Geometry submitted to crossing detection: one entry per road unit centerline. */
 export interface Drawable {
   id: number;
-  kind: "spine" | "ramp";
-  /** Road index for spines, movement id for ramps. */
-  ref: number;
-  /** For spines: entrance vs exit. */
-  spineKind?: "entrance" | "exit";
   z: number;
   poly: Polyline;
-  svgPath: string;
-  color: string;
+  /** Fork points shared with adjacent units; hits there are junctions, not bridges. */
+  joints: Vec[];
 }
 
 export interface Crossing {
@@ -27,28 +22,20 @@ export interface Crossing {
   angle: number;
 }
 
-/**
- * Find all crossings between drawables with a spatial hash over flattened segments.
- * Hits near legitimate junctions (a ramp leaving its origin comb or arriving at its
- * destination comb) are excluded — those are diverges/merges, not bridges.
- */
 export interface CrossingOptions {
-  /** Hits this close (arc length) to a ramp's own comb endpoint are junctions. */
-  combEpsilon: number;
-  /** Per road: anchor point and the radius of its comb fan region. Crossings between
-   *  two ramps that both attach to a road, landing inside that road's fan, are comb
-   *  artifacts (nested siblings grazing), not bridges. Ramp-over-spine hits are kept:
-   *  a left exit flying over its own road's opposite carriageway is a real bridge. */
-  roadAnchors: Vec[];
-  fanRadius: number[];
+  /** Hits within this distance of a joint shared by both drawables are junctions. */
+  jointEpsilon: number;
+  /** Near-tangent hits (below this angle) near ANY joint of either drawable are also
+   *  junction artifacts — sibling branches grazing as they leave nearby forks. */
+  grazeAngle: number;
+  grazeEpsilon: number;
 }
 
-export function findCrossings(
-  drawables: Drawable[],
-  routed: Routed,
-  options: CrossingOptions,
-): Crossing[] {
-  const { combEpsilon, roadAnchors, fanRadius } = options;
+/**
+ * Find all crossings between drawables with a spatial hash over flattened segments.
+ * Hits near shared fork points are excluded — those are diverges/merges, not bridges.
+ */
+export function findCrossings(drawables: Drawable[], options: CrossingOptions): Crossing[] {
   interface Seg {
     d: number;
     a: Vec;
@@ -81,39 +68,25 @@ export function findCrossings(
     }
   });
 
-  const movements = routed.ic.movements;
-  const lengths = new Map<number, number>(
-    drawables.map((d) => [d.id, d.poly.s[d.poly.s.length - 1]!]),
-  );
+  const byId = new Map(drawables.map((d) => [d.id, d]));
 
-  /** Is a hit at (sA on a, sB on b) a comb junction rather than a bridge? */
-  const isJunction = (a: Drawable, sA: number, b: Drawable, sB: number, at: Vec): boolean => {
-    // Ramp leaving its origin spine / arriving at its destination spine.
-    const spineCheck = (x: Drawable, sX: number, y: Drawable): boolean => {
-      if (x.kind !== "ramp" || y.kind !== "spine") return false;
-      const m = movements[x.ref]!;
-      if (y.spineKind === "entrance" && y.ref === m.from && sX < combEpsilon) return true;
-      if (y.spineKind === "exit" && y.ref === m.to && lengths.get(x.id)! - sX < combEpsilon) {
-        return true;
+  const isJunction = (a: Drawable, b: Drawable, at: Vec, angle: number): boolean => {
+    for (const p of a.joints) {
+      if (Math.hypot(at.x - p.x, at.y - p.y) >= options.jointEpsilon) continue;
+      for (const q of b.joints) {
+        if (Math.hypot(p.x - q.x, p.y - q.y) < 1) return true;
       }
-      return false;
-    };
-    if (spineCheck(a, sA, b) || spineCheck(b, sB, a)) return true;
-
-    // Two ramps attached to the same road, grazing inside that road's fan region.
-    if (a.kind === "ramp" && b.kind === "ramp") {
-      const m = movements[a.ref]!;
-      const o = movements[b.ref]!;
-      for (const road of [m.from, m.to]) {
-        if (road !== o.from && road !== o.to) continue;
-        const anchor = roadAnchors[road]!;
-        if (Math.hypot(at.x - anchor.x, at.y - anchor.y) < fanRadius[road]!) return true;
+    }
+    if (angle < options.grazeAngle) {
+      for (const d of [a, b]) {
+        for (const p of d.joints) {
+          if (Math.hypot(at.x - p.x, at.y - p.y) < options.grazeEpsilon) return true;
+        }
       }
     }
     return false;
   };
 
-  const byId = new Map(drawables.map((d) => [d.id, d]));
   const tested = new Set<number>();
   const raw: Crossing[] = [];
   for (const bucket of hash.values()) {
@@ -129,9 +102,9 @@ export function findCrossings(
         if (!hit) continue;
         const dA = byId.get(s1.d)!;
         const dB = byId.get(s2.d)!;
+        if (isJunction(dA, dB, hit.point, hit.angle)) continue;
         const sA = s1.s0 + hit.t * Math.hypot(s1.b.x - s1.a.x, s1.b.y - s1.a.y);
         const sB = s2.s0 + hit.u * Math.hypot(s2.b.x - s2.a.x, s2.b.y - s2.a.y);
-        if (isJunction(dA, sA, dB, sB, hit.point)) continue;
         const [upper, lower, sU, sL] =
           dA.z >= dB.z ? [dA, dB, sA, sB] : [dB, dA, sB, sA];
         raw.push({

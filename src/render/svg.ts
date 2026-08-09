@@ -1,7 +1,7 @@
 import { findCrossings, mergeWindows, slicePolyline, type Drawable } from "../geom/crossings";
 import { f } from "../geom/path";
-import { combGeometry, type Routed } from "../geom/routing";
-import { add, dist, mul, rightOf } from "../geom/vec";
+import type { Routed, RoadUnit } from "../geom/routing";
+import { add, mul, rightOf } from "../geom/vec";
 import { darkTheme, type Theme } from "./theme";
 
 export type ColorMode = "origin" | "destination" | "mono";
@@ -10,113 +10,98 @@ export interface RenderOptions {
   theme?: Theme;
   labels?: boolean;
   colorMode?: ColorMode;
-  /** Overlay band circles and crossing markers for tuning. */
+  /** Overlay corridor circles and crossing markers for tuning. */
   debug?: boolean;
 }
 
 /**
  * Render routed geometry to an SVG string with over/under bridges.
  *
- * Technique: drawables are stroked in ascending z (casing then fill). Before an upper
- * road is drawn, background-colored "halo windows" are stroked along its geometry at
- * each crossing where it bridges, erasing the already-drawn lower pavement in a short
- * window — the classic drawn-interchange gap.
+ * Each road unit (two-way trunk or corridor) is one drawable: a casing stroke along
+ * its centerline wide enough for both lanes, then the lane fills. Units are drawn in
+ * ascending z; before an upper unit is drawn, background-colored "halo windows" are
+ * stroked along its centerline at each crossing, severing the whole lower road —
+ * both directions bridge together, like a real two-way overpass.
  */
 export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
   const theme = options.theme ?? darkTheme;
   const labels = options.labels ?? true;
+  const colorMode = options.colorMode ?? "origin";
   const { ic } = routed;
   const { w, h } = ic.params.page;
-  const roadWidth = ic.params.roadWidth;
-  const casingWidth = roadWidth + 2 * ic.params.casing;
-  const haloWidth = casingWidth + 2 * ic.params.bridgeGap;
+  const laneWidth = ic.params.roadWidth;
 
-  const drawables: Drawable[] = [];
-  for (const spine of routed.spines) {
-    drawables.push({
-      id: drawables.length,
-      kind: "spine",
-      ref: spine.road,
-      spineKind: spine.kind,
-      z: spine.z,
-      poly: spine.path.flatten(),
-      svgPath: spine.path.svgPathData(),
-      color: theme.spineFill,
-    });
-  }
-  const colorMode = options.colorMode ?? "origin";
-  for (const ramp of routed.ramps) {
-    const movement = ic.movements[ramp.movement]!;
-    const color =
-      colorMode === "mono"
-        ? theme.monoFill
-        : theme.roadColor(
-            colorMode === "origin" ? movement.from : movement.to,
-            ic.roads.length,
-          );
-    drawables.push({
-      id: drawables.length,
-      kind: "ramp",
-      ref: ramp.movement,
-      z: ramp.z,
-      poly: ramp.path.flatten(),
-      svgPath: ramp.path.svgPathData(),
-      color,
-    });
-  }
+  const unitWidth = (u: RoadUnit): number =>
+    u.kind === "uturn"
+      ? laneWidth + 2 * ic.params.casing
+      : 2 * ic.params.laneOffset + laneWidth + 2 * ic.params.casing;
 
-  const geom = combGeometry(ic);
-  const roadAnchors = ic.roads.map((r) => r.anchor);
-  const fanRadius = ic.roads.map(() => 0);
-  for (const comb of ic.topology.combs) {
-    const ends = geom.spineEnds.get(comb)!;
-    const depth = dist(ends.edge, ends.deep) + 4 * roadWidth;
-    fanRadius[comb.road] = Math.max(fanRadius[comb.road]!, depth);
-  }
-  const crossings = findCrossings(drawables, routed, {
-    combEpsilon: 3 * roadWidth,
-    roadAnchors,
-    fanRadius,
+  const drawables: Drawable[] = routed.units.map((u) => ({
+    id: u.id,
+    z: u.z,
+    poly: u.centerline.flatten(),
+    joints: u.joints,
+  }));
+  const crossings = findCrossings(drawables, {
+    jointEpsilon: 5 * laneWidth,
+    grazeAngle: 0.16,
+    grazeEpsilon: 9 * laneWidth,
   });
 
-  // Halo windows per upper drawable; length adapts to the crossing angle so shallow
-  // crossings still fully sever the lower road's casing.
+  // Halo windows per upper unit; length adapts to the crossing angle and to the
+  // lower unit's width so shallow crossings still fully sever the road below.
+  const byId = new Map(routed.units.map((u) => [u.id, u]));
   const windows = new Map<number, [number, number][]>();
   for (const c of crossings) {
+    const upperHalo = unitWidth(byId.get(c.upper)!) + 2 * ic.params.bridgeGap;
+    const lowerCasing = unitWidth(byId.get(c.lower)!);
     const sin = Math.max(Math.sin(c.angle), 0.12);
     const tan = Math.max(Math.tan(c.angle), 0.12);
     const halfLen = Math.min(
-      haloWidth / 2 / tan + casingWidth / 2 / sin + 2.5,
-      4 * haloWidth,
+      upperHalo / 2 / tan + lowerCasing / 2 / sin + 2.5,
+      4 * upperHalo,
     );
     let list = windows.get(c.upper);
     if (!list) windows.set(c.upper, (list = []));
     list.push([c.sUpper - halfLen, c.sUpper + halfLen]);
   }
 
+  const laneColor = (unit: RoadUnit, laneIdx: number): string => {
+    if (colorMode === "mono") return theme.monoFill;
+    const lane = unit.lanes[laneIdx]!;
+    const road = colorMode === "origin" ? lane.originRoad : lane.destRoad;
+    return theme.roadColor(road, ic.roads.length);
+  };
+
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`,
     `<rect width="${w}" height="${h}" fill="${theme.background}"/>`,
   ];
 
-  const ordered = [...drawables].sort((a, b) => a.z - b.z || a.id - b.id);
-  for (const d of ordered) {
-    for (const [s0, s1] of mergeWindows(windows.get(d.id) ?? [])) {
-      const pts = slicePolyline(d.poly, s0, s1);
+  const ordered = [...routed.units].sort((a, b) => a.z - b.z || a.id - b.id);
+  const polyById = new Map(drawables.map((d) => [d.id, d.poly]));
+  for (const u of ordered) {
+    const width = unitWidth(u);
+    for (const [s0, s1] of mergeWindows(windows.get(u.id) ?? [])) {
+      const pts = slicePolyline(polyById.get(u.id)!, s0, s1);
       if (pts.length < 2) continue;
       const data = `M ${pts.map((p) => `${f(p.x)} ${f(p.y)}`).join(" L ")}`;
       parts.push(
-        `<path d="${data}" fill="none" stroke="${theme.background}" stroke-width="${f(haloWidth)}" stroke-linecap="butt"/>`,
+        `<path d="${data}" fill="none" stroke="${theme.background}" stroke-width="${f(width + 2 * ic.params.bridgeGap)}" stroke-linecap="butt"/>`,
       );
     }
-    const movementAttr =
-      d.kind === "ramp"
-        ? ` data-movement="${ic.movements[d.ref]!.from}→${ic.movements[d.ref]!.to}"`
-        : "";
     parts.push(
-      `<path d="${d.svgPath}" fill="none" stroke="${theme.casing}" stroke-width="${f(casingWidth)}" stroke-linecap="round"/>`,
-      `<path d="${d.svgPath}" fill="none" stroke="${d.color}" stroke-width="${f(roadWidth)}" stroke-linecap="round"${movementAttr}/>`,
+      `<path d="${u.centerline.svgPathData()}" fill="none" stroke="${theme.casing}" stroke-width="${f(width)}" stroke-linecap="round"/>`,
     );
+    u.lanes.forEach((lane, idx) => {
+      const movementAttr =
+        lane.movement !== null
+          ? ` data-movement="${ic.movements[lane.movement]!.from}→${ic.movements[lane.movement]!.to}"`
+          : "";
+      parts.push(
+        `<path d="${lane.path.svgPathData()}" fill="none" stroke="${laneColor(u, idx)}" stroke-width="${f(laneWidth)}" stroke-linecap="round"${movementAttr}/>`,
+      );
+    });
   }
 
   if (labels) {
@@ -135,9 +120,9 @@ export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
   }
 
   if (options.debug) {
-    for (const spec of ic.specs) {
+    for (const c of ic.corridors) {
       parts.push(
-        `<circle cx="${f(ic.params.center.x)}" cy="${f(ic.params.center.y)}" r="${f(spec.radius)}" ` +
+        `<circle cx="${f(ic.params.center.x)}" cy="${f(ic.params.center.y)}" r="${f(c.radius)}" ` +
           `fill="none" stroke="#3a4a62" stroke-width="0.4" stroke-dasharray="3 5"/>`,
       );
     }

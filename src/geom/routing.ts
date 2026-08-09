@@ -1,135 +1,132 @@
-import type { MovementId, NodeId, Vec } from "../core/types";
+import type { MovementId, Vec } from "../core/types";
 import type { Interchange } from "../gen/generate";
-import type { Comb } from "../gen/topology";
-import { normalizeAngle } from "../gen/placement";
 import { RampPath } from "./path";
-import { add, angleOf, dist, mul, polar, rightOf } from "./vec";
+import { dist, mul, polar } from "./vec";
 
-export interface RoutedRamp {
-  movement: MovementId;
+export interface Lane {
   path: RampPath;
-  /** Draw order: lower z drawn first (beneath). Inner radii are higher. */
-  z: number;
+  /** The directed movement this lane carries; null for shared trunk lanes. */
+  movement: MovementId | null;
+  /** Road whose color this lane takes in origin mode (the traffic's origin). */
+  originRoad: number;
+  /** Road whose color this lane takes in destination mode. */
+  destRoad: number;
 }
 
-export interface RoutedSpine {
-  road: number;
-  kind: "entrance" | "exit";
-  path: RampPath;
+/**
+ * A piece of two-way road (or a one-way U-turn loop): one centerline, lanes offset
+ * either side. Lanes of one unit follow each other by construction and never cross.
+ */
+export interface RoadUnit {
+  id: number;
+  kind: "trunk" | "corridor" | "uturn";
+  /** Trunks: the road they belong to. */
+  road: number | null;
+  /** Corridors/U-turns: index into ic.corridors. */
+  corridor: number | null;
+  centerline: RampPath;
+  lanes: Lane[];
+  /** Draw order: lower z drawn first (beneath). Trunks lowest, inner radii highest. */
   z: number;
+  /** Fork points this unit shares with other units — crossings there are junctions. */
+  joints: Vec[];
 }
 
 export interface Routed {
   ic: Interchange;
-  /** Indexed by movement id. */
-  ramps: RoutedRamp[];
-  spines: RoutedSpine[];
-  /** Movements whose ramps still exceed the curvature bound after repair. */
+  units: RoadUnit[];
   warnings: string[];
 }
 
-const SPINE_Z = -1e6;
-/** Radial drops larger than this use a spiral dive; smaller ones a single cubic blend. */
-const SPIRAL_DROP = 60;
-
-interface CombGeom {
-  peel: Map<MovementId, Vec>;
-  join: Map<MovementId, Vec>;
-  nodePos: Map<NodeId, Vec>;
-  spineEnds: Map<Comb, { edge: Vec; deep: Vec }>;
-}
+export const TRUNK_Z = -1e6;
 
 /**
- * Positions of every comb slot along its radial spine. Right-turn slots pack at
- * reduced spacing near the page edge (real interchanges peel right-turn exits at the
- * gore point), which also keeps their peel radii outside the belt radii.
+ * Route the interchange as a network of two-way roads: each road extends inward as a
+ * trunk that sheds one corridor at each fork (deepest corridors last, so forks spread
+ * through the field), and each corridor runs both directions' lanes along a single
+ * centerline — like a real freeway, the opposing lanes follow each other.
  */
-export function combGeometry(ic: Interchange): CombGeom {
-  const { params, roads, topology, specs } = ic;
-  const geom: CombGeom = {
-    peel: new Map(),
-    join: new Map(),
-    nodePos: new Map(),
-    spineEnds: new Map(),
-  };
-  for (const comb of topology.combs) {
-    const road = roads[comb.road]!;
-    // Right-hand traffic: the incoming carriageway sits right of the centerline
-    // looking inward, the outgoing one left.
-    const lateral = mul(
-      rightOf(road.dir),
-      comb.kind === "entrance" ? params.roadWidth : -params.roadWidth,
-    );
-    const at = (depth: number): Vec =>
-      add(add(road.anchor, mul(road.dir, depth)), lateral);
-    let depth = params.stubLength;
-    for (const slot of comb.slots) {
-      depth += specs[slot.movement]!.family === "belt"
-        ? 0.6 * params.peelSpacing
-        : params.peelSpacing;
-      const p = at(depth);
-      geom.nodePos.set(slot.node, p);
-      (comb.kind === "entrance" ? geom.peel : geom.join).set(slot.movement, p);
-    }
-    geom.spineEnds.set(comb, { edge: at(0), deep: at(depth) });
-  }
-  return geom;
-}
-
-/** Route every ramp and spine as smooth curve geometry. */
 export function routeInterchange(ic: Interchange): Routed {
-  const { params, roads, movements, specs } = ic;
+  const { params, roads, corridors } = ic;
   const center = params.center;
-  const geom = combGeometry(ic);
   const warnings: string[] = [];
+  const units: RoadUnit[] = [];
 
-  const spines: RoutedSpine[] = ic.topology.combs.map((comb) => {
-    const ends = geom.spineEnds.get(comb)!;
-    const path =
-      comb.kind === "entrance"
-        ? RampPath.line(ends.edge, ends.deep)
-        : RampPath.line(ends.deep, ends.edge);
-    return { road: comb.road, kind: comb.kind, path, z: SPINE_Z };
-  });
+  // Fork radius for each (road, corridor) attachment, walking each trunk from the
+  // page edge inward with a minimum gap between forks (deepest corridors fork last).
+  const forkRadius = new Map<string, number>();
+  const trunkEnd: number[] = [];
+  const attachedByRoad: (typeof corridors)[] = roads.map((road) =>
+    corridors
+      .filter((c) => c.a === road.index || c.b === road.index)
+      .sort((x, y) => y.radius - x.radius),
+  );
+  for (const road of roads) {
+    let prev = dist(road.anchor, center) - params.stubLength;
+    for (const c of attachedByRoad[road.index]!) {
+      const r = Math.min(c.radius + params.forkLead, prev - params.minForkGap);
+      forkRadius.set(`${road.index}:${c.id}`, r);
+      prev = r;
+    }
+    trunkEnd[road.index] = prev;
+  }
 
-  const ramps: RoutedRamp[] = new Array(movements.length);
-  for (const m of movements) {
-    const spec = specs[m.id]!;
-    const roadFrom = roads[m.from]!;
-    const roadTo = roads[m.to]!;
-    const peel = geom.peel.get(m.id)!;
-    const join = geom.join.get(m.id)!;
-    const rPeel = dist(peel, center);
-    const rJoin = dist(join, center);
-    const r = spec.radius;
-    const sigma = spec.sigma;
-    const phiPeel = angleOf(center, peel);
-    const phiJoin = angleOf(center, join);
-    let span = normalizeAngle(sigma * (phiJoin - phiPeel));
-    if (spec.family === "uturn" && span < Math.PI) span += 2 * Math.PI;
-    const angleAt = (u: number): number => phiPeel + sigma * u;
+  // Trunks: radial two-way stubs from the page edge to their deepest fork.
+  for (const road of roads) {
+    const centerline = RampPath.line(road.anchor, polar(center, road.phi, trunkEnd[road.index]!));
+    const joints = attachedByRoad[road.index]!.map((c) =>
+      polar(center, road.phi, forkRadius.get(`${road.index}:${c.id}`)!),
+    );
+    units.push({
+      id: units.length,
+      kind: "trunk",
+      road: road.index,
+      corridor: null,
+      centerline,
+      lanes: [
+        // Canonical direction is inward: right offset carries inbound traffic.
+        { path: centerline.offset(params.laneOffset), movement: null, originRoad: road.index, destRoad: road.index },
+        { path: centerline.offset(-params.laneOffset), movement: null, originRoad: road.index, destRoad: road.index },
+      ],
+      z: TRUNK_Z,
+      joints,
+    });
+  }
+
+  for (const c of corridors) {
+    const roadA = roads[c.a]!;
+    const roadB = roads[c.b]!;
+    const rho = c.radius;
+    const fA = forkRadius.get(`${c.a}:${c.id}`)!;
+    const fB = forkRadius.get(`${c.b}:${c.id}`)!;
+    const forkA = polar(center, roadA.phi, fA);
+    const forkB = polar(center, roadB.phi, fB);
+    const span = c.family === "uturn" ? 2 * Math.PI : c.delta;
+    const angleAt = (u: number): number => roadA.phi + u;
     const arcTan = (u: number): Vec => {
       const a = angleAt(u);
-      return { x: -Math.sin(a) * sigma, y: Math.cos(a) * sigma };
+      return { x: -Math.sin(a), y: Math.cos(a) };
     };
 
     const build = (leadScale: number): RampPath => {
-      let leadIn = lead(rPeel, r, leadScale);
-      let leadOut = lead(rJoin, r, leadScale);
-      if (leadIn + leadOut > 0.85 * span) {
-        const k = (0.85 * span) / (leadIn + leadOut);
+      let leadIn = lead(fA, rho, leadScale);
+      let leadOut = lead(fB, rho, leadScale);
+      if (leadIn + leadOut > 0.8 * span) {
+        const k = (0.8 * span) / (leadIn + leadOut);
         leadIn *= k;
         leadOut *= k;
       }
-      const dive = leadPath(center, peel, roadFrom.dir, rPeel, r, angleAt, arcTan, 0, leadIn, "in");
-      const climb = leadPath(
-        center, join, mul(roadTo.dir, -1), rJoin, r, angleAt, arcTan, span, leadOut, "out",
-      );
-      const arc = RampPath.arc(center, r, angleAt(leadIn), angleAt(span - leadOut));
-      return RampPath.join(dive, arc, climb);
+      // Depart along the trunk (inward at A), bend into the arc, bend out and
+      // arrive along the destination trunk (outward at B).
+      const inA = roadA.dir;
+      const outB = mul(roadB.dir, -1);
+      const entry = polar(center, angleAt(leadIn), rho);
+      const exit = polar(center, angleAt(span - leadOut), rho);
+      const dive = RampPath.blend(forkA, inA, entry, arcTan(leadIn), 0.4);
+      const climb = RampPath.blend(exit, arcTan(span - leadOut), forkB, outB, 0.4);
+      return RampPath.join(dive, RampPath.arc(center, rho, angleAt(leadIn), angleAt(span - leadOut)), climb);
     };
 
-    // Bounded fail-soft repair: widen the approach when curvature exceeds the bound.
     let path = build(1);
     for (let iter = 0, leadScale = 1; iter < 8; iter++) {
       const maxK = Math.max(...path.curvatureSamples());
@@ -138,65 +135,45 @@ export function routeInterchange(ic: Interchange): Routed {
       path = build(leadScale);
       if (iter === 7) {
         warnings.push(
-          `movement ${roadFrom.label}→${roadTo.label}: curvature radius ` +
+          `corridor ${roadA.label}↔${roadB.label}: curvature radius ` +
             `${(1 / maxK).toFixed(1)} below bound ${params.rMinCurve}`,
         );
       }
     }
-    ramps[m.id] = { movement: m.id, path, z: -r };
+
+    if (c.family === "uturn") {
+      units.push({
+        id: units.length,
+        kind: "uturn",
+        road: null,
+        corridor: c.id,
+        centerline: path,
+        lanes: [{ path, movement: c.ab, originRoad: c.a, destRoad: c.a }],
+        z: -rho,
+        joints: [forkA],
+      });
+    } else {
+      units.push({
+        id: units.length,
+        kind: "corridor",
+        road: null,
+        corridor: c.id,
+        centerline: path,
+        lanes: [
+          { path: path.offset(params.laneOffset), movement: c.ab, originRoad: c.a, destRoad: c.b },
+          { path: path.offset(-params.laneOffset), movement: c.ba, originRoad: c.b, destRoad: c.a },
+        ],
+        z: -rho,
+        joints: [forkA, forkB],
+      });
+    }
   }
 
-  return { ic, ramps, spines, warnings };
+  return { ic, units, warnings };
 }
 
-/** Angular lead-in/out for the transition between a comb point at radius R and an arc at r. */
+/** Angular lead for the bend between a fork at radius R and the arc at radius r. */
 function lead(R: number, r: number, scale: number): number {
   const drop = Math.max(Math.abs(R - r), 40);
   return Math.min(2.6, Math.max(0.15, (1.1 * scale * drop) / r));
-}
-
-/**
- * Transition between a comb point (radial tangent, at the spine) and the central arc
- * (tangential). Large radial drops get a polar-sampled spiral whose radius eases over
- * the lead window — angle eases so the tangent is radial at the spine end and
- * tangential at the arc end. Small drops get a single cubic blend with capped handles.
- */
-function leadPath(
-  center: Vec,
-  combPoint: Vec,
-  combTangent: Vec,
-  rComb: number,
-  rArc: number,
-  angleAt: (u: number) => number,
-  arcTan: (u: number) => Vec,
-  uComb: number,
-  leadSpan: number,
-  kind: "in" | "out",
-): RampPath {
-  const uArc = kind === "in" ? uComb + leadSpan : uComb - leadSpan;
-  const drop = rComb - rArc;
-  if (Math.abs(drop) <= SPIRAL_DROP) {
-    const arcPoint = polar(center, angleAt(uArc), rArc);
-    const chord = dist(combPoint, arcPoint);
-    const handle = Math.min(0.42, 60 / Math.max(chord, 1));
-    return kind === "in"
-      ? RampPath.blend(combPoint, combTangent, arcPoint, arcTan(uArc), handle)
-      : RampPath.blend(arcPoint, arcTan(uArc), combPoint, combTangent, handle);
-  }
-
-  const samples = Math.max(8, Math.ceil(leadSpan / 0.08));
-  const pts: Vec[] = [];
-  for (let s = 0; s <= samples; s++) {
-    // t runs comb → arc; angle eases in (radial tangent at the comb), radius eases
-    // out (tangential at the arc).
-    const t = s / samples;
-    const u = uComb + (uArc - uComb) * t * t;
-    const radius = rArc + drop * (1 - t) * (1 - t);
-    pts.push(polar(center, angleAt(u), radius));
-  }
-  // Snap the comb end to the exact peel/join point (polar reconstruction is exact
-  // up to floating point, but be explicit).
-  pts[0] = combPoint;
-  if (kind === "out") pts.reverse();
-  return RampPath.fromPoints(pts);
 }

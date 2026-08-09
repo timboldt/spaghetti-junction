@@ -6,66 +6,62 @@ import type { GenConfig } from "../src/core/types";
 function configs(): GenConfig[] {
   const out: GenConfig[] = [];
   for (let n = 2; n <= 12; n++) {
-    for (const uTurns of [false, true]) {
-      for (let seed = 1; seed <= 20; seed++) {
-        out.push({ n, seed, placement: seed % 2 === 0 ? "random" : "even", uTurns });
-      }
+    for (let seed = 1; seed <= 20; seed++) {
+      out.push({ n, seed, placement: seed % 2 === 0 ? "random" : "even" });
     }
   }
   return out;
 }
 
-describe("topology generator", () => {
-  it("produces fully valid interchanges across sizes, seeds, and U-turn settings", () => {
+describe("flat comb topology (correctness)", () => {
+  it("produces fully valid interchanges across sizes and seeds", () => {
     for (const config of configs()) {
       const ic = generateInterchange(config);
       const violations = validate(ic.topology.graph);
-      expect(
-        violations,
-        `n=${config.n} seed=${config.seed} uTurns=${config.uTurns}`,
-      ).toEqual([]);
+      expect(violations, `n=${config.n} seed=${config.seed}`).toEqual([]);
     }
   });
 
-  it("declares exactly N(N−1) movements (+N with U-turns)", () => {
+  it("declares exactly N(N-1) movements and N(N-1)/2 corridor pairs", () => {
     for (const n of [2, 5, 8, 12]) {
-      const base = generateInterchange({ n, seed: 1, placement: "even", uTurns: false });
-      expect(base.movements).toHaveLength(n * (n - 1));
-      const withU = generateInterchange({ n, seed: 1, placement: "even", uTurns: true });
-      expect(withU.movements).toHaveLength(n * n);
+      const ic = generateInterchange({ n, seed: 1, placement: "even" });
+      expect(ic.movements).toHaveLength(n * (n - 1));
+      expect(ic.corridors).toHaveLength((n * (n - 1)) / 2);
     }
   });
 
-  it("orders every comb's slots from page edge inward by decreasing arc radius", () => {
+  it("orders every comb's slots from page edge inward by ascending angular separation", () => {
     for (const n of [4, 8, 12]) {
-      const ic = generateInterchange({ n, seed: 7, placement: "random", uTurns: true });
+      const ic = generateInterchange({ n, seed: 7, placement: "random" });
       for (const comb of ic.topology.combs) {
-        const radii = comb.slots.map((s) => ic.specs[s.movement]!.radius);
-        for (let k = 1; k < radii.length; k++) {
-          expect(radii[k]!).toBeLessThanOrEqual(radii[k - 1]!);
+        const deltas = comb.slots.map((s) => ic.specs[s.movement]!.delta);
+        for (let k = 1; k < deltas.length; k++) {
+          expect(deltas[k]!).toBeGreaterThanOrEqual(deltas[k - 1]!);
         }
-        expect(comb.slots.filter((s) => s.isSpineEnd)).toHaveLength(
-          comb.slots.length > 0 ? 1 : 0,
-        );
+        expect(comb.slots.filter((s) => s.isSpineEnd)).toHaveLength(comb.slots.length > 0 ? 1 : 0);
       }
     }
   });
+});
 
-  it("assigns no two corridors with overlapping angular intervals to the same radius", () => {
-    for (const n of [6, 8, 12]) {
-      const ic = generateInterchange({ n, seed: 3, placement: "even", uTurns: false });
-      const cs = ic.corridors;
-      for (let a = 0; a < cs.length; a++) {
-        for (let b = a + 1; b < cs.length; b++) {
-          const ca = cs[a]!;
-          const cb = cs[b]!;
-          if (ca.radius !== cb.radius) continue;
-          // Same radius: intervals must be disjoint on the circle.
-          const gapAB = ((cb.interval.start - ca.interval.start) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-          const gapBA = ((ca.interval.start - cb.interval.start) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
-          const disjoint = gapAB >= ca.interval.span && gapBA >= cb.interval.span;
-          expect(disjoint, `corridors ${a} and ${b} share radius with overlapping arcs`).toBe(true);
-        }
+describe("growth tree (geometric guide)", () => {
+  it("grows a tree: exactly nodes-1 edges, every road present as a leaf", () => {
+    for (const n of [3, 6, 8, 12]) {
+      const ic = generateInterchange({ n, seed: 5, placement: "random" });
+      expect(ic.tree.edges).toHaveLength(ic.tree.nodes.length - 1);
+      const leaves = ic.tree.nodes.filter((node) => node.kind === "leaf");
+      expect(leaves.map((l) => l.road).sort((a, b) => a! - b!)).toEqual(
+        Array.from({ length: n }, (_, i) => i),
+      );
+    }
+  });
+
+  it("gives every hub degree at least 3", () => {
+    for (const n of [4, 8, 12]) {
+      const ic = generateInterchange({ n, seed: 9, placement: "random" });
+      for (const node of ic.tree.nodes) {
+        if (node.kind !== "hub") continue;
+        expect(ic.tree.incident[node.id]!.length).toBeGreaterThanOrEqual(3);
       }
     }
   });

@@ -1,107 +1,110 @@
-import { findCrossings, mergeWindows, slicePolyline, type Drawable } from "../geom/crossings";
+import { findCrossings, mergeWindows, slicePolyline, type Crossing, type Drawable } from "../geom/crossings";
 import { f } from "../geom/path";
-import type { Routed, RoadUnit } from "../geom/routing";
-import { add, mul, rightOf } from "../geom/vec";
+import { add, dist, mul, rightOf } from "../geom/vec";
+import type { Routed } from "../geom/routing";
 import { darkTheme, type Theme } from "./theme";
 
-export type ColorMode = "origin" | "destination" | "mono";
+export type ColorMode = "route" | "mono";
 
 export interface RenderOptions {
   theme?: Theme;
   labels?: boolean;
   colorMode?: ColorMode;
-  /** Overlay corridor circles and crossing markers for tuning. */
+  /** Overlay tree hubs and crossing markers for tuning. */
   debug?: boolean;
+}
+
+interface Piece {
+  id: number;
+  z: number;
+  svgPath: string;
+  color: string;
+  /** Roads this piece touches, for the same-road-fan crossing exclusion. */
+  roads: number[];
 }
 
 /**
  * Render routed geometry to an SVG string with over/under bridges.
  *
- * Each road unit (two-way trunk or corridor) is one drawable: a casing stroke along
- * its centerline wide enough for both lanes, then the lane fills. Units are drawn in
- * ascending z; before an upper unit is drawn, background-colored "halo windows" are
- * stroked along its centerline at each crossing, severing the whole lower road —
- * both directions bridge together, like a real two-way overpass.
+ * Every ramp and comb spine is stroked casing-then-fill in ascending z order; before
+ * an upper piece is drawn, background-colored "halo windows" are stroked along its
+ * own geometry at each crossing point, severing the lower piece there — the classic
+ * drawn-interchange bridge gap.
  */
 export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
   const theme = options.theme ?? darkTheme;
   const labels = options.labels ?? true;
-  const colorMode = options.colorMode ?? "origin";
+  const colorMode = options.colorMode ?? "route";
   const { ic } = routed;
   const { w, h } = ic.params.page;
-  const laneWidth = ic.params.roadWidth;
+  const width = ic.params.roadWidth;
+  const casingWidth = width + 2 * ic.params.casing;
 
-  const unitWidth = (u: RoadUnit): number =>
-    u.kind === "uturn"
-      ? laneWidth + 2 * ic.params.casing
-      : 2 * ic.params.laneOffset + laneWidth + 2 * ic.params.casing;
+  const pieces: Piece[] = [];
+  for (const spine of routed.spines) {
+    pieces.push({
+      id: pieces.length,
+      z: spine.z,
+      svgPath: spine.path.svgPathData(),
+      color: theme.monoFill,
+      roads: [spine.road],
+    });
+  }
+  for (const ramp of routed.ramps) {
+    const movement = ic.movements[ramp.movement]!;
+    const corridor = ic.specs[ramp.movement]!.corridor;
+    const color =
+      colorMode === "mono" ? theme.monoFill : theme.roadColor(corridor / Math.max(ic.corridors.length, 1));
+    pieces.push({
+      id: pieces.length,
+      z: ramp.z,
+      svgPath: ramp.path.svgPathData(),
+      color,
+      roads: [movement.from, movement.to],
+    });
+  }
+  const polylines = [...routed.spines.map((s) => s.path.flatten()), ...routed.ramps.map((r) => r.path.flatten())];
+  const drawables: Drawable[] = pieces.map((p, i) => ({ id: p.id, z: p.z, poly: polylines[i]!, joints: [] }));
 
-  const drawables: Drawable[] = routed.units.map((u) => ({
-    id: u.id,
-    z: u.z,
-    poly: u.centerline.flatten(),
-    joints: u.joints,
-  }));
-  const crossings = findCrossings(drawables, {
-    jointEpsilon: 5 * laneWidth,
-    grazeAngle: 0.16,
-    grazeEpsilon: 9 * laneWidth,
-  });
+  const roadAnchors = ic.roads.map((r) => r.anchor);
+  const fanRadius = ic.params.stubLength + 6 * width;
+  const crossings = findCrossings(drawables, { jointEpsilon: 0, grazeAngle: 0, grazeEpsilon: 0 }).filter(
+    (c) => !isSameRoadFanArtifact(c, pieces, roadAnchors, fanRadius),
+  );
 
-  // Halo windows per upper unit; length adapts to the crossing angle and to the
-  // lower unit's width so shallow crossings still fully sever the road below.
-  const byId = new Map(routed.units.map((u) => [u.id, u]));
   const windows = new Map<number, [number, number][]>();
   for (const c of crossings) {
-    const upperHalo = unitWidth(byId.get(c.upper)!) + 2 * ic.params.bridgeGap;
-    const lowerCasing = unitWidth(byId.get(c.lower)!);
     const sin = Math.max(Math.sin(c.angle), 0.12);
     const tan = Math.max(Math.tan(c.angle), 0.12);
     const halfLen = Math.min(
-      upperHalo / 2 / tan + lowerCasing / 2 / sin + 2.5,
-      4 * upperHalo,
+      (casingWidth + 2 * ic.params.bridgeGap) / 2 / tan + casingWidth / 2 / sin + 2.5,
+      4 * casingWidth,
     );
     let list = windows.get(c.upper);
     if (!list) windows.set(c.upper, (list = []));
     list.push([c.sUpper - halfLen, c.sUpper + halfLen]);
   }
 
-  const laneColor = (unit: RoadUnit, laneIdx: number): string => {
-    if (colorMode === "mono") return theme.monoFill;
-    const lane = unit.lanes[laneIdx]!;
-    const road = colorMode === "origin" ? lane.originRoad : lane.destRoad;
-    return theme.roadColor(road, ic.roads.length);
-  };
-
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`,
     `<rect width="${w}" height="${h}" fill="${theme.background}"/>`,
   ];
 
-  const ordered = [...routed.units].sort((a, b) => a.z - b.z || a.id - b.id);
   const polyById = new Map(drawables.map((d) => [d.id, d.poly]));
-  for (const u of ordered) {
-    const width = unitWidth(u);
-    for (const [s0, s1] of mergeWindows(windows.get(u.id) ?? [])) {
-      const pts = slicePolyline(polyById.get(u.id)!, s0, s1);
+  const ordered = [...pieces].sort((a, b) => a.z - b.z || a.id - b.id);
+  for (const piece of ordered) {
+    for (const [s0, s1] of mergeWindows(windows.get(piece.id) ?? [])) {
+      const pts = slicePolyline(polyById.get(piece.id)!, s0, s1);
       if (pts.length < 2) continue;
       const data = `M ${pts.map((p) => `${f(p.x)} ${f(p.y)}`).join(" L ")}`;
       parts.push(
-        `<path d="${data}" fill="none" stroke="${theme.background}" stroke-width="${f(width + 2 * ic.params.bridgeGap)}" stroke-linecap="butt"/>`,
+        `<path d="${data}" fill="none" stroke="${theme.background}" stroke-width="${f(casingWidth + 2 * ic.params.bridgeGap)}" stroke-linecap="butt"/>`,
       );
     }
     parts.push(
-      `<path d="${u.centerline.svgPathData()}" fill="none" stroke="${theme.casing}" stroke-width="${f(width)}" stroke-linecap="round"/>`,
+      `<path d="${piece.svgPath}" fill="none" stroke="${theme.casing}" stroke-width="${f(casingWidth)}" stroke-linecap="round"/>`,
+      `<path d="${piece.svgPath}" fill="none" stroke="${piece.color}" stroke-width="${f(width)}" stroke-linecap="round"/>`,
     );
-    u.lanes.forEach((lane, idx) => {
-      const movementAttr =
-        lane.movement !== null
-          ? ` data-movement="${ic.movements[lane.movement]!.from}→${ic.movements[lane.movement]!.to}"`
-          : "";
-      parts.push(
-        `<path d="${lane.path.svgPathData()}" fill="none" stroke="${laneColor(u, idx)}" stroke-width="${f(laneWidth)}" stroke-linecap="round"${movementAttr}/>`,
-      );
-    });
   }
 
   if (labels) {
@@ -120,10 +123,10 @@ export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
   }
 
   if (options.debug) {
-    for (const c of ic.corridors) {
+    for (const node of ic.tree.nodes) {
+      if (node.kind !== "hub") continue;
       parts.push(
-        `<circle cx="${f(ic.params.center.x)}" cy="${f(ic.params.center.y)}" r="${f(c.radius)}" ` +
-          `fill="none" stroke="#3a4a62" stroke-width="0.4" stroke-dasharray="3 5"/>`,
+        `<circle cx="${f(node.pos.x)}" cy="${f(node.pos.y)}" r="4" fill="none" stroke="#5a708c" stroke-width="1"/>`,
       );
     }
     for (const c of crossings) {
@@ -137,4 +140,21 @@ export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
 
   parts.push("</svg>");
   return parts.join("\n");
+}
+
+/** Two pieces sharing a road, grazing inside that road's small local comb region:
+ *  sibling ramps meeting a shared spine, not a bridge-worthy crossing. */
+function isSameRoadFanArtifact(
+  c: Crossing,
+  pieces: Piece[],
+  roadAnchors: { x: number; y: number }[],
+  fanRadius: number,
+): boolean {
+  const a = pieces[c.upper]!;
+  const b = pieces[c.lower]!;
+  for (const road of a.roads) {
+    if (!b.roads.includes(road)) continue;
+    if (dist(c.point, roadAnchors[road]!) < fanRadius) return true;
+  }
+  return false;
 }

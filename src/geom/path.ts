@@ -1,5 +1,5 @@
 import type { Vec } from "../core/types";
-import { add, dist, mul, sub } from "./vec";
+import { add, dist, len, mul, norm, sub } from "./vec";
 
 export interface Cubic {
   p0: Vec;
@@ -52,6 +52,37 @@ export class RampPath {
   static blend(p0: Vec, t0: Vec, p3: Vec, t3: Vec, handleFactor = 0.45): RampPath {
     const h = handleFactor * dist(p0, p3);
     return new RampPath([{ p0, p1: add(p0, mul(t0, h)), p2: sub(p3, mul(t3, h)), p3 }]);
+  }
+
+  /**
+   * Smooth curve through `pts` with explicit tangents pinned at both ends (interior
+   * points use the standard Catmull-Rom average of their neighbors).
+   */
+  static throughPoints(pts: Vec[], startTangent: Vec, endTangent: Vec): RampPath {
+    if (pts.length < 2) throw new Error("throughPoints needs at least 2 points");
+    const segLen = (i: number) => dist(pts[i]!, pts[i + 1]!);
+    // Direction only; magnitude is decided per-cubic below, clamped to that
+    // cubic's own segment length so a short hop next to a long one can't
+    // overshoot into a loop (the classic uneven-spacing Catmull-Rom failure).
+    const dirs: Vec[] = pts.map((_, i) => {
+      if (i === 0) return norm(startTangent);
+      if (i === pts.length - 1) return norm(endTangent);
+      const d = sub(pts[i + 1]!, pts[i - 1]!);
+      return len(d) > 1e-9 ? norm(d) : startTangent;
+    });
+    const cubics: Cubic[] = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i]!;
+      const p3 = pts[i + 1]!;
+      const handle = segLen(i) / 3;
+      cubics.push({
+        p0,
+        p1: add(p0, mul(dirs[i]!, handle)),
+        p2: sub(p3, mul(dirs[i + 1]!, handle)),
+        p3,
+      });
+    }
+    return new RampPath(cubics);
   }
 
   /** Smooth interpolating curve through sampled points (Catmull-Rom converted to cubics). */
@@ -116,6 +147,33 @@ export class RampPath {
       }
     }
     return { pts, s };
+  }
+
+  /** Total arc length. */
+  length(): number {
+    const { s } = this.flatten();
+    return s[s.length - 1]!;
+  }
+
+  /** Point and direction-of-travel tangent at the given distance from the start
+   *  (clamped to the path's extent). */
+  pointAtLength(target: number): { point: Vec; tangent: Vec } {
+    const { pts, s } = this.flatten();
+    const total = s[s.length - 1]!;
+    const t = Math.max(0, Math.min(total, target));
+    let lo = 0;
+    let hi = s.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (s[mid]! < t) lo = mid + 1;
+      else hi = mid;
+    }
+    const i = Math.max(1, lo);
+    const span = s[i]! - s[i - 1]!;
+    const u = span > 0 ? (t - s[i - 1]!) / span : 0;
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    return { point: { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u }, tangent: norm(sub(b, a)) };
   }
 
   /**

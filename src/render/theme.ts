@@ -1,21 +1,20 @@
 export interface Theme {
   background: string;
   casing: string;
-  spineFill: string;
   monoFill: string;
   labelColor: string;
-  /** Categorical road hues, indexed by road, wrapping past 12. */
-  roadColor(index: number, total: number): string;
+  /** Route color from a lineage seed in [0, 1): fresh at each graft, inherited
+   *  across the splits that later extend it. */
+  roadColor(colorSeed: number): string;
 }
 
 export const darkTheme: Theme = {
   background: "#10141a",
   casing: "#05070a",
-  spineFill: "#8a94a2",
   monoFill: "#9aa7b5",
   labelColor: "#c8d0da",
-  roadColor(index: number, total: number): string {
-    const hue = Math.round((360 * index) / Math.max(total, 1));
+  roadColor(colorSeed: number): string {
+    const hue = Math.round(((colorSeed % 1) + 1) % 1 * 360);
     return `hsl(${hue} 62% 58%)`;
   },
 };

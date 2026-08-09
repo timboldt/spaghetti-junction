@@ -1,14 +1,6 @@
 import { GraphBuilder } from "../core/graph";
-import type {
-  EdgeId,
-  InterchangeGraph,
-  Movement,
-  MovementId,
-  NodeId,
-  Road,
-  Side,
-} from "../core/types";
-import type { RampSpec } from "../geom/corridors";
+import type { EdgeId, InterchangeGraph, Movement, MovementId, NodeId, Road, Side } from "../core/types";
+import type { RampSpec } from "./corridors";
 
 export interface CombSlot {
   movement: MovementId;
@@ -34,37 +26,34 @@ export interface Topology {
 }
 
 /**
- * Build the interchange graph as two-sided combs: each entrance fans out through a
- * chain of diverges, each exit fans in through a chain of merges, one dedicated ramp
+ * Build the interchange graph as two-sided combs: each road's outbound side fans out
+ * through a chain of diverges, its inbound side through merges, one dedicated ramp
  * edge per movement in between. Peels/joins are ordered from the page edge inward by
- * decreasing arc radius so sibling ramps nest instead of crossing. Every movement path
- * is diverges-then-merges, which is weave-free by construction.
+ * decreasing angular separation, so sibling ramps nest instead of crossing. Every
+ * movement path is diverges-then-merges, which is weave-free by construction — this
+ * is deliberately the same proven flat structure as the very first version; only the
+ * *geometry* (routing.ts) uses the grown tree, to get the organic look without
+ * reopening the weave-freedom question a hub-level bundled graph would raise.
  */
-export function buildTopology(
-  roads: Road[],
-  movements: Movement[],
-  specs: RampSpec[],
-): Topology {
+export function buildTopology(roads: Road[], movements: Movement[], specs: RampSpec[]): Topology {
   const b = new GraphBuilder();
   const combs: Comb[] = [];
-  // Per movement: where its ramp edge starts/ends and whether that end is a branch.
+
+  const byDeltaAscending = (x: MovementId, y: MovementId) => specs[x]!.delta - specs[y]!.delta;
+
   const rampFrom: { node: NodeId; branch: boolean }[] = new Array(movements.length);
   const rampTo: { node: NodeId; branch: boolean }[] = new Array(movements.length);
-
-  const byRadiusFromEdge = (a: MovementId, b2: MovementId) =>
-    specs[b2]!.radius - specs[a]!.radius;
 
   for (const road of roads) {
     const i = road.index;
     const departing = movements.filter((m) => m.from === i).map((m) => m.id);
     const arriving = movements.filter((m) => m.to === i).map((m) => m.id);
-    departing.sort(byRadiusFromEdge);
-    arriving.sort(byRadiusFromEdge);
+    departing.sort(byDeltaAscending);
+    arriving.sort(byDeltaAscending);
 
     const source = b.source(i);
     const sink = b.sink(i);
 
-    // Entrance comb: In_i → d_1 → d_2 → … ; each d_t branches to slot t's ramp.
     {
       const slots: CombSlot[] = [];
       let prev = source;
@@ -85,7 +74,6 @@ export function buildTopology(
       combs.push({ road: i, kind: "entrance", slots });
     }
 
-    // Exit comb: … → m_2 → m_1 → Out_i ; each m_t takes slot t's ramp as its branch.
     {
       const slots: CombSlot[] = [];
       let next = sink;
@@ -111,21 +99,18 @@ export function buildTopology(
   for (const m of movements) {
     const from = rampFrom[m.id]!;
     const to = rampTo[m.id]!;
-    rampEdge[m.id] = b.edge(from.node, to.node, {
-      branchAtFrom: from.branch,
-      branchAtTo: to.branch,
-    });
+    rampEdge[m.id] = b.edge(from.node, to.node, { branchAtFrom: from.branch, branchAtTo: to.branch });
   }
 
   return { graph: b.build(movements), combs, rampEdge };
 }
 
-/** All ordered movements between distinct roads, plus optional U-turns. */
-export function allMovements(n: number, uTurns: boolean): Movement[] {
+/** All ordered movements between distinct roads. */
+export function allMovements(n: number): Movement[] {
   const movements: Movement[] = [];
   for (let from = 0; from < n; from++) {
     for (let to = 0; to < n; to++) {
-      if (from === to && !uTurns) continue;
+      if (from === to) continue;
       movements.push({ id: movements.length, from, to });
     }
   }

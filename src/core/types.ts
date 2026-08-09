@@ -62,5 +62,4 @@ export interface GenConfig {
   n: number;
   seed: number;
   placement: "even" | "random";
-  uTurns: boolean;
 }

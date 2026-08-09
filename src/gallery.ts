@@ -10,10 +10,7 @@ function render(): void {
   const placement = placementInput.value === "even" ? "even" : "random";
   grid.innerHTML = "";
   for (let seed = 1; seed <= 12; seed++) {
-    const svg = renderInterchange(
-      generateInterchange({ n, seed, placement, uTurns: false }),
-      { labels: false },
-    );
+    const svg = renderInterchange(generateInterchange({ n, seed, placement }), { labels: false });
     const fig = document.createElement("figure");
     fig.innerHTML = `${svg}<figcaption>n=${n} seed=${seed} ${placement}</figcaption>`;
     fig.querySelector("svg")!.removeAttribute("width");

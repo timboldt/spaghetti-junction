@@ -5,29 +5,23 @@ import { renderInterchange } from "../src/render";
 
 describe("determinism", () => {
   it("renders byte-identical SVG for the same config", () => {
-    const config = { n: 8, seed: 42, placement: "random" as const, uTurns: true };
+    const config = { n: 8, seed: 42, placement: "random" as const };
     const a = renderInterchange(generateInterchange(config));
     const b = renderInterchange(generateInterchange(config));
     expect(a).toBe(b);
   });
 
   it("changes output when the seed changes", () => {
-    const a = renderInterchange(
-      generateInterchange({ n: 8, seed: 1, placement: "random", uTurns: false }),
-    );
-    const b = renderInterchange(
-      generateInterchange({ n: 8, seed: 2, placement: "random", uTurns: false }),
-    );
+    const a = renderInterchange(generateInterchange({ n: 8, seed: 1, placement: "random" }));
+    const b = renderInterchange(generateInterchange({ n: 8, seed: 2, placement: "random" }));
     expect(a).not.toBe(b);
   });
 
   it("matches the locked reference hash for the default picture", () => {
     // Locks RNG, iteration order, and float formatting. Update the hash deliberately
     // when the renderer or geometry intentionally changes.
-    const svg = renderInterchange(
-      generateInterchange({ n: 8, seed: 1, placement: "even", uTurns: false }),
-    );
+    const svg = renderInterchange(generateInterchange({ n: 8, seed: 1, placement: "even" }));
     const hash = createHash("sha256").update(svg).digest("hex").slice(0, 16);
-    expect(hash).toBe("fe41d865485931d4");
+    expect(hash).toBe("0a23649a5e696bb6");
   });
 });

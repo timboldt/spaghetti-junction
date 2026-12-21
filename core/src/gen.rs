@@ -19,7 +19,7 @@ impl Default for Options {
     }
 }
 
-pub fn generate(n: usize, seed: u64, opts: &Options) -> Result<Interchange, String> {
+pub fn generate(n: usize, seed: i64, opts: &Options) -> Result<Interchange, String> {
     if !(3..=12).contains(&n) {
         return Err(format!("roads must be between 3 and 12, got {n}"));
     }
@@ -31,7 +31,7 @@ pub fn generate(n: usize, seed: u64, opts: &Options) -> Result<Interchange, Stri
                 break;
             }
         }
-        let layout = make_layout(n, seed, attempt);
+        let layout = make_layout(n, seed as u64, attempt);
         let mut net = Net::new(n, layout.half, layout.roads);
         if !build_spines(&mut net, &layout.pairs) {
             last = format!("attempt {attempt}: through freeways do not fit");

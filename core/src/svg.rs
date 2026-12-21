@@ -6,7 +6,7 @@ use crate::net::LANE;
 use crate::output::Interchange;
 use std::fmt::Write;
 
-const MARGIN: f64 = 300.0;
+const MARGIN: f64 = 220.0;
 const GRASS: &str = "#7d9460";
 const SHOULDER: &str = "#a6a49a";
 const ASPHALT: &str = "#3d3f44";
@@ -334,7 +334,7 @@ pub fn render_view(ic: &Interchange, view: Option<(f64, f64, f64)>) -> String {
     let _ = writeln!(out, "</g>");
     // Road labels.
     for (i, rd) in ic.roads.iter().enumerate() {
-        let p = rd.anchor - rd.dir * (MARGIN * 0.55);
+        let p = rd.anchor - rd.dir * (MARGIN * 0.55) + rd.dir.right() * (rd.off + 95.0);
         let label = ((b'A' + i as u8) as char).to_string();
         let _ = writeln!(
             out,

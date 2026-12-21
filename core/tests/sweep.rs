@@ -13,7 +13,7 @@ fn env_u64(k: &str, d: u64) -> u64 {
 #[test]
 fn quick_seeds_are_valid() {
     for n in [3usize, 4] {
-        for seed in 1..=3u64 {
+        for seed in 1..=3i64 {
             let ic = generate(n, seed, &Options::default()).unwrap_or_else(|e| panic!("n={n} seed={seed}: {e}"));
             assert_eq!(ic.check(), Vec::<String>::new(), "n={n} seed={seed}");
             // Same arguments, same bytes.
@@ -36,8 +36,8 @@ fn sweep() {
     for _ in 0..threads {
         let (next, results) = (next.clone(), results.clone());
         hs.push(std::thread::spawn(move || loop {
-            let seed = next.fetch_add(1, Ordering::SeqCst);
-            if seed >= to {
+            let seed = next.fetch_add(1, Ordering::SeqCst) as i64;
+            if seed as u64 >= to {
                 break;
             }
             let t = Instant::now();

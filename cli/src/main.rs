@@ -15,7 +15,7 @@ fn main() {
         let val = |i: usize| args.get(i + 1).cloned().unwrap_or_else(|| usage());
         match args[i].as_str() {
             "--roads" => roads = val(i).parse::<usize>().ok(),
-            "--seed" => seed = val(i).parse::<u64>().ok(),
+            "--seed" => seed = val(i).parse::<i64>().ok(),
             "--svg" => svg_path = Some(val(i)),
             "--json" => json_path = Some(val(i)),
             "--view" => {

@@ -14,7 +14,7 @@ pub struct Layout {
 }
 
 pub fn half_for(n: usize) -> f64 {
-    900.0 + 120.0 * n as f64
+    650.0 + 100.0 * n as f64
 }
 
 pub fn road_offset(n: usize) -> f64 {

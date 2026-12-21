@@ -18,7 +18,7 @@ pub struct IEdge {
 
 pub struct Interchange {
     pub n: usize,
-    pub seed: u64,
+    pub seed: i64,
     pub half: f64,
     pub roads: Vec<Road>,
     pub graph: Graph,
@@ -29,7 +29,7 @@ pub struct Interchange {
 pub const OUT_STEP: f64 = 12.0;
 
 impl Interchange {
-    pub fn from_net(net: &Net, seed: u64) -> Interchange {
+    pub fn from_net(net: &Net, seed: i64) -> Interchange {
         let mut graph = net.graph();
         graph.movements = Vec::new();
         let mut id = 0;
@@ -158,6 +158,35 @@ impl Interchange {
                         issues.push(format!("node {} headings differ by {:.1} degrees", nd.id, wrap_pi(a - b).abs().to_degrees()));
                     }
                 }
+            }
+        }
+        // Side labels must agree with the geometry.
+        for nd in &g.nodes {
+            let (Some(side), true) = (nd.side, matches!(nd.kind, NodeKind::Diverge | NodeKind::Merge)) else { continue };
+            let diverge = nd.kind == NodeKind::Diverge;
+            let (own, cont) = if diverge {
+                let outs = &adj.out_edges[nd.id];
+                let b = *outs.iter().find(|&&e| g.edges[e].branch_at_from).unwrap();
+                (b, *outs.iter().find(|&&e| e != b).unwrap())
+            } else {
+                let ins = &adj.in_edges[nd.id];
+                let b = *ins.iter().find(|&&e| g.edges[e].branch_at_to).unwrap();
+                (b, *ins.iter().find(|&&e| e != b).unwrap())
+            };
+            let at = |e: usize| -> (V2, V2) {
+                // Point 100 ft from the node along edge `e`, and the travel direction there.
+                let ie = &self.edges[e];
+                let len = ie.path.len();
+                let s = if diverge { 100.0f64.min(len) } else { (len - 100.0).max(0.0) };
+                let p = ie.path.pose_at(s);
+                (p.p, V2::dir(p.h))
+            };
+            let (pb, _) = at(own);
+            let (pc, dc) = at(cont);
+            let lat = dc.cross(pb - pc);
+            let want_right = side == Side::R;
+            if (lat > 0.0) != want_right || lat.abs() < 4.0 {
+                issues.push(format!("node {} side {:?} disagrees with geometry (lateral {lat:.1})", nd.id, side));
             }
         }
         let aedges: Vec<AEdge> = g.edges.iter().map(|e| AEdge { from: e.from, to: e.to, pts: &self.edges[e.id].pts }).collect();

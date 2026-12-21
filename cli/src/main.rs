@@ -71,6 +71,9 @@ fn main() -> ExitCode {
                 if let Some(svg) = &fail.svg {
                     let _ = write(&args.svg, svg);
                 }
+                if let Some(json) = &fail.json {
+                    let _ = write(&args.json, json);
+                }
             }
             ExitCode::from(2)
         }

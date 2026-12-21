@@ -171,7 +171,7 @@ pub fn render(net: &Network, seed: u64) -> String {
     );
     let _ = writeln!(
         s,
-        "<defs><filter id=\"grain\" x=\"0\" y=\"0\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.0025\" numOctaves=\"4\" seed=\"{}\"/><feColorMatrix type=\"matrix\" values=\"0 0 0 0 0.18  0 0 0 0 0.26  0 0 0 0 0.08  0 0 0 1.6 -0.55\"/></filter></defs>",
+        "<defs><filter id=\"grain\" x=\"0\" y=\"0\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.0025\" numOctaves=\"4\" seed=\"{}\"/><feColorMatrix type=\"matrix\" values=\"0 0 0 0 0.18  0 0 0 0 0.26  0 0 0 0 0.08  0 0 0 1.6 -0.55\"/></filter><filter id=\"soft\" x=\"-20%\" y=\"-20%\" width=\"140%\" height=\"140%\"><feGaussianBlur stdDeviation=\"7\"/></filter></defs>",
         seed % 1000
     );
     let _ = writeln!(s, "<rect width=\"{size}\" height=\"{size}\" fill=\"{GRASS}\"/>");
@@ -193,7 +193,7 @@ pub fn render(net: &Network, seed: u64) -> String {
         for c in crossings.iter().filter(|c| c.upper == e) {
             let r = span_range(c, 30.0);
             let poly: Vec<P> = band(&pr.pts, &pr.lo, &pr.hi, r).into_iter().map(|q| q + p(10.0, 14.0)).collect();
-            let _ = writeln!(s, "<path d=\"{}\" fill=\"#000\" opacity=\"0.32\"/>", path_d(&poly, true));
+            let _ = writeln!(s, "<path d=\"{}\" fill=\"#000\" opacity=\"0.38\" filter=\"url(#soft)\"/>", path_d(&poly, true));
         }
         let _ = writeln!(s, "<path d=\"{}\" fill=\"{SHOULDER}\"/>", path_d(&band(&pr.pts, &pr.lo_cas, &pr.hi_cas, 0..n), true));
         let _ = writeln!(s, "<path d=\"{}\" fill=\"{ASPHALT}\"/>", path_d(&band(&pr.pts, &pr.lo, &pr.hi, 0..n), true));
@@ -230,13 +230,12 @@ pub fn render(net: &Network, seed: u64) -> String {
             at.x, at.y, road.label
         );
     }
-    let _ = writeln!(
-        s,
-        "<text x=\"60\" y=\"{:.0}\" font-family=\"Helvetica,Arial,sans-serif\" font-size=\"60\" fill=\"#fff\" opacity=\"0.8\">{} roads · seed {} · grid 500 ft</text>",
-        size - 60.0,
-        net.roads.len(),
-        seed
-    );
+    // Scale bar and caption.
+    let y = size - 70.0;
+    let _ = writeln!(s, "<g font-family=\"Helvetica,Arial,sans-serif\" font-size=\"46\" fill=\"#fff\">");
+    let _ = writeln!(s, "<rect x=\"60\" y=\"{:.0}\" width=\"500\" height=\"14\" fill=\"#fff\"/><rect x=\"310\" y=\"{:.0}\" width=\"250\" height=\"14\" fill=\"#1d2416\"/>", y, y);
+    let _ = writeln!(s, "<text x=\"60\" y=\"{:.0}\">0</text><text x=\"560\" y=\"{:.0}\" text-anchor=\"middle\">500 ft</text>", y - 14.0, y - 14.0);
+    let _ = writeln!(s, "<text x=\"{:.0}\" y=\"{:.0}\" text-anchor=\"end\" opacity=\"0.85\">{} roads · seed {}</text></g>", size - 60.0, y + 14.0, net.roads.len(), seed);
     s.push_str("</svg>\n");
     s
 }

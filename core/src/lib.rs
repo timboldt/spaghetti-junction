@@ -24,6 +24,7 @@ pub struct Generated {
 pub struct Failure {
     pub reason: String,
     pub svg: Option<String>,
+    pub json: Option<String>,
 }
 
 /// Generate the interchange for `roads` roads and `seed`, validate it, and render it.
@@ -57,21 +58,21 @@ pub fn generate(roads: usize, seed: u64) -> Result<Generated, Failure> {
         }
     }
     let (m, net) = last.unwrap();
-    Err(Failure { reason: format!("no drivable ramp found for movement {}->{}", m.0, m.1), svg: Some(svg::render(&net, seed)) })
+    Err(Failure { reason: format!("no drivable ramp found for movement {}->{}", m.0, m.1), svg: Some(svg::render(&net, seed)), json: None })
 }
 
 fn finish(net: Network, seed: u64) -> Result<Generated, Failure> {
     let svg = svg::render(&net, seed);
     let out = match output::to_output(&net, seed) {
         Ok(o) => o,
-        Err(reason) => return Err(Failure { reason, svg: Some(svg) }),
+        Err(reason) => return Err(Failure { reason, svg: Some(svg), json: None }),
     };
     let mut problems: Vec<String> = validator::validate(&out.graph()).iter().map(|v| v.to_string()).collect();
     problems.extend(out.check_geometry());
     if !problems.is_empty() {
         let n = problems.len();
         problems.truncate(5);
-        return Err(Failure { reason: format!("{n} problem(s): {}", problems.join("; ")), svg: Some(svg) });
+        return Err(Failure { reason: format!("{n} problem(s): {}", problems.join("; ")), svg: Some(svg), json: Some(out.to_json()) });
     }
     let edges = out.edges.len();
     Ok(Generated { net, svg, json: out.to_json(), edges })

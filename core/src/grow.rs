@@ -85,6 +85,9 @@ struct Seg {
     b: P,
     th: f64,
     w: f64,
+    /// a / b is the first / last point of its edge.
+    a_end: bool,
+    b_end: bool,
 }
 
 /// Static view of the network for one search.
@@ -105,9 +108,10 @@ impl World {
         for e in net.alive_edges() {
             let ed = &net.edges[e];
             let pts = resample(&ed.pts, 10.0);
-            for w in pts.windows(2) {
+            let last = pts.len() - 2;
+            for (k, w) in pts.windows(2).enumerate() {
                 grid.insert(segs.len(), 0, w[0], w[1]);
-                segs.push(Seg { edge: e, a: w[0], b: w[1], th: (w[1] - w[0]).angle(), w: ed.width() });
+                segs.push(Seg { edge: e, a: w[0], b: w[1], th: (w[1] - w[0]).angle(), w: ed.width(), a_end: k == 0, b_end: k == last });
             }
         }
         let junctions = net
@@ -153,7 +157,7 @@ impl World {
             let mut bonus = false;
             for (si, _) in self.grid.query(q, q, 64.0) {
                 let sg = &self.segs[si];
-                let (d, _) = seg_dist(q, sg.a, sg.b);
+                let (d, t) = seg_dist(q, sg.a, sg.b);
                 let relaxed = exempt.iter().find(|&&(e, c, _)| e == sg.edge && q.dist(c) < RELAX_R);
                 if let Some(&(_, _, free)) = relaxed {
                     if d < 13.0 && !free {
@@ -165,6 +169,10 @@ impl World {
                 let ang = line_angle(th, sg.th);
                 if d < need {
                     if ang < MIN_CROSS {
+                        return None;
+                    }
+                    // Steep is fine only for a real crossing, never for grazing an edge's tip.
+                    if d < 14.0 && ((sg.a_end && t <= 0.0) || (sg.b_end && t >= 1.0)) {
                         return None;
                     }
                 } else if d < need + 30.0 && ang < 12f64.to_radians() {
@@ -536,15 +544,91 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
     chain.reverse();
     let dep = deps[nodes[f.node as usize].dep as usize].clone();
     let arr = arrs[f.arr].clone();
-    let mut out = dep.prefix.clone();
-    for w in chain.windows(2) {
-        let (a, b) = (nodes[w[0] as usize], nodes[w[1] as usize]);
-        sample_arc(a.pose, b.k, STEP, SAMPLE, &mut out);
+    // Shortcut pass: replace runs of search steps with single gentle Dubins curves wherever
+    // that is drivable, collision-free and cheaper.
+    let exempt = [(dep.edge, dep.node_pos, dep.free), (arr.edge, arr.node_pos, arr.free)];
+    let mut way: Vec<Pose> = chain.iter().map(|&c| nodes[c as usize].pose).collect();
+    way.push(arr.goal);
+    let n = way.len() - 1;
+    let orig_cost = |i: usize| -> f64 {
+        if i + 1 < chain.len() {
+            nodes[chain[i + 1] as usize].g - nodes[chain[i] as usize].g
+        } else {
+            f.cost - nodes[f.node as usize].g - arr.cost0
+        }
+    };
+    #[derive(Clone, Copy)]
+    enum Conn {
+        Orig,
+        Shot(Dubins),
     }
-    f.shot.sample(nodes[f.node as usize].pose, SAMPLE, &mut out);
+    let mut dp = vec![0.0f64; n + 1];
+    let mut choice = vec![(0usize, Conn::Orig); n + 1];
+    let mut buf = Vec::new();
+    for j in 1..=n {
+        dp[j] = dp[j - 1] + orig_cost(j - 1);
+        choice[j] = (j - 1, Conn::Orig);
+        for i in j.saturating_sub(40)..j {
+            for r in [2400.0, 1500.0, 950.0, 600.0, 400.0] {
+                for w in dubins_all(way[i], way[j], r) {
+                    let turn: f64 = (0..3).filter(|&s| w.kinds[s] != 0).map(|s| w.lens[s] / r).sum();
+                    if turn > 1.75 * std::f64::consts::PI {
+                        continue;
+                    }
+                    let mut lb = 0.0;
+                    let mut prev_k = 0.0;
+                    for sg in 0..3 {
+                        if w.lens[sg] > 1e-6 {
+                            let k = w.kinds[sg] as f64 / r;
+                            lb += curv_cost(k, w.lens[sg]) + if sg > 0 { W_DK * (k - prev_k).abs() } else { 0.0 };
+                            prev_k = k;
+                        }
+                    }
+                    if dp[i] + lb + w.length() * 0.8 >= dp[j] {
+                        continue;
+                    }
+                    buf.clear();
+                    buf.push(way[i].pos);
+                    w.sample(way[i], SAMPLE, &mut buf);
+                    let Some(ec) = world.eval(&buf, &exempt, dp[j] - dp[i] - lb) else { continue };
+                    if dp[i] + lb + ec < dp[j] {
+                        dp[j] = dp[i] + lb + ec;
+                        choice[j] = (i, Conn::Shot(w));
+                    }
+                }
+            }
+        }
+    }
+    let mut conns = Vec::new();
+    let mut j = n;
+    while j > 0 {
+        conns.push((choice[j].0, j, choice[j].1));
+        j = choice[j].0;
+    }
+    conns.reverse();
+    let mut out = dep.prefix.clone();
+    for (i, j, c) in conns {
+        match c {
+            Conn::Shot(w) => {
+                w.sample(way[i], SAMPLE, &mut out);
+            }
+            Conn::Orig if j < chain.len() => {
+                let b = nodes[chain[j] as usize];
+                sample_arc(way[i], b.k, STEP, SAMPLE, &mut out);
+            }
+            Conn::Orig => {
+                f.shot.sample(way[i], SAMPLE, &mut out);
+            }
+        }
+    }
+    let cost = f.cost - (dp_orig_total(&dp, n, &orig_cost) - dp[n]);
     out.extend_from_slice(&arr.suffix[1..]);
     let pts = resample(&dedup(&out), 5.0);
-    Some(Ramp { pts, cost: f.cost, dep, arr })
+    Some(Ramp { pts, cost, dep, arr })
+}
+
+fn dp_orig_total(_dp: &[f64], n: usize, orig: &dyn Fn(usize) -> f64) -> f64 {
+    (0..n).map(orig).sum()
 }
 
 fn dedup(pts: &[P]) -> Vec<P> {

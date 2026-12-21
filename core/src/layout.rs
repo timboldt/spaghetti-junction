@@ -76,20 +76,31 @@ pub fn pair_roads(roads: &[Road]) -> (Vec<(usize, usize)>, Vec<usize>) {
 
 /// Centerline axis of the freeway from road a's anchor to road b's anchor: a cubic whose
 /// control points sit near the page center, so the freeway passes through the middle.
-/// The control arms shrink until the curve is gentle (radius >= 2000 ft) everywhere.
-pub fn freeway_axis(a: &Road, b: &Road, center: P) -> Vec<P> {
-    let mut f = 0.62;
-    loop {
-        let ka = a.anchor.dist(center) * f;
-        let kb = b.anchor.dist(center) * f;
-        let raw = cubic_bezier(a.anchor, a.anchor + a.dir * ka, b.anchor + b.dir * kb, b.anchor, 2000);
-        let pts = resample(&raw, 5.0);
-        let tight = pts.windows(9).step_by(4).any(|w| curvature3(w[0], w[4], w[8]).abs() > 1.0 / 2000.0);
-        if !tight || f < 0.2 {
-            return pts;
+/// Arm length and how far each end leans toward the chord are searched for the gentlest
+/// curve (radius >= 2000 ft if possible). Returns the axis and the two entry directions.
+pub fn freeway_axis(a: &Road, b: &Road, center: P) -> (Vec<P>, P, P) {
+    let chord = (b.anchor - a.anchor).norm();
+    let mut best: Option<(f64, Vec<P>, P, P)> = None;
+    for blend in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let da = (a.dir * (1.0 - blend) + chord * blend).norm();
+        let db = (b.dir * (1.0 - blend) - chord * blend).norm();
+        for step in 0..14 {
+            let f = 0.9 - 0.05 * step as f64;
+            let ka = a.anchor.dist(center) * f;
+            let kb = b.anchor.dist(center) * f;
+            let raw = cubic_bezier(a.anchor, a.anchor + da * ka, b.anchor + db * kb, b.anchor, 2000);
+            let pts = resample(&raw, 5.0);
+            let kmax = pts.windows(9).step_by(2).map(|w| curvature3(w[0], w[4], w[8]).abs()).fold(0.0, f64::max);
+            if best.as_ref().is_none_or(|b| kmax < b.0) {
+                best = Some((kmax, pts, da, db));
+            }
         }
-        f -= 0.04;
+        if best.as_ref().unwrap().0 <= 1.0 / 2000.0 {
+            break;
+        }
     }
+    let (_, pts, da, db) = best.unwrap();
+    (pts, da, db)
 }
 
 /// Build the initial network: through carriageways and stubs.
@@ -100,7 +111,9 @@ pub fn initial_network(n: usize, seed: u64) -> Network {
     let mut net = Network { size, roads, nodes: Vec::new(), edges: Vec::new(), next_group: 0, pairs: pairs.clone(), odd: odd.clone() };
     let half = (TRUNK_MEDIAN + LANE * TRUNK_LANES as f64) / 2.0;
     for &(a, b) in &pairs {
-        let axis = freeway_axis(&net.roads[a], &net.roads[b], p(size / 2.0, size / 2.0));
+        let (axis, da, db) = freeway_axis(&net.roads[a], &net.roads[b], p(size / 2.0, size / 2.0));
+        net.roads[a].dir = da;
+        net.roads[b].dir = db;
         let group = net.new_group();
         for (from, to, pts) in [(a, b, offset(&axis, half)), (b, a, {
             let mut v = offset(&axis, -half);

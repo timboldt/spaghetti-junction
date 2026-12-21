@@ -6,3 +6,7 @@ resolver = "2"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# The growth search is far too slow to test unoptimised.
+[profile.dev.package.junction-core]
+opt-level = 3

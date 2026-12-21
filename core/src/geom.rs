@@ -78,7 +78,8 @@ impl Csc {
         let phi = d.angle() - k.atan2(straight);
         let wrap = |t: f64| {
             let t = t.rem_euclid(TAU);
-            if t > TAU - 0.02 {
+            // Only rounding noise: dropping a real turn would leave a jog in the path.
+            if t > TAU - 1e-7 {
                 0.0
             } else {
                 t

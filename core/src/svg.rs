@@ -13,8 +13,10 @@ const ASPHALT: &str = "#55585e";
 const KERB: &str = "#d8d5ca";
 const WHITE: &str = "#f4f4ee";
 const YELLOW: &str = "#f0c23c";
-/// Paved shoulder each side of the lanes.
+/// Distance from the pavement edge in to the edge line.
 const SHOULDER: f64 = 3.0;
+/// Extra paved shoulder on ramps, which also helps them read at map scale.
+const RAMP_EXTRA: f64 = 2.0;
 
 fn width(lanes: usize) -> f64 {
     lanes as f64 * LANE + 2.0 * SHOULDER
@@ -80,7 +82,7 @@ fn taper(parent: &[V], tip: V, parent_half: f64, own_half: f64) -> Vec<V> {
 
 fn ribbons(j: &Junction) -> Vec<Ribbon> {
     let g = &j.graph;
-    let half = |e: usize| width(j.lanes[e]) / 2.0;
+    let half = |e: usize| width(j.lanes[e]) / 2.0 + if j.path_of[e] < j.freeways { 0.0 } else { RAMP_EXTRA };
     (0..g.edges.len())
         .map(|e| {
             let edge = &g.edges[e];

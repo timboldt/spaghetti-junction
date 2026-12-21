@@ -32,11 +32,44 @@ pub struct Junction {
     pub freeways: usize,
 }
 
-/// Successful growths to compare, and the most to try.
-const WANTED: usize = 4;
-const ATTEMPTS: usize = 18;
+/// Growth orders to try for one road layout. A fixed number, so results don't depend on speed.
+const ATTEMPTS: usize = 24;
 /// Road layouts to try before giving up on a seed.
 const LAYOUTS: usize = 3;
+
+/// Grow every attempt, on as many threads as there are cores. Each attempt has its own random
+/// stream, and results come back in attempt order.
+fn grow_all(layout: &Layout, stream: u64) -> Vec<Result<Network, Movement>> {
+    let one = |attempt: usize| {
+        let mut rng = Rng::new(stream.wrapping_add(attempt as u64 * 0x1_0000_0001));
+        grow::grow(layout, attempt, &mut rng)
+    };
+    // WASM has no threads to spawn.
+    let threads = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, usize::from) };
+    if threads == 1 {
+        return (0..ATTEMPTS).map(one).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, Result<Network, Movement>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(ATTEMPTS))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let attempt = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if attempt >= ATTEMPTS {
+                            return mine;
+                        }
+                        mine.push((attempt, one(attempt)));
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().expect("growth does not panic")).collect()
+    });
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
 
 pub fn generate(roads: u32, seed: u64) -> Result<Junction, String> {
     if !(3..=4).contains(&roads) {
@@ -46,24 +79,18 @@ pub fn generate(roads: u32, seed: u64) -> Result<Junction, String> {
     let mut reason = String::new();
     for _ in 0..LAYOUTS {
         let layout = roads::layout(roads as usize, &mut rng);
-        let mut best: Option<Network> = None;
-        let mut found = 0;
-        for attempt in 0..ATTEMPTS {
-            match grow::grow(&layout, attempt, &mut rng) {
-                Ok(net) => {
-                    found += 1;
-                    if best.as_ref().is_none_or(|b| net.cost < b.cost) {
-                        best = Some(net);
-                    }
-                }
+        let stream = (rng.next_f64() * 4e9) as u64;
+        let mut nets = Vec::new();
+        for result in grow_all(&layout, stream) {
+            match result {
+                Ok(net) => nets.push(net),
                 Err(m) => reason = format!("no drivable ramp from road {} to road {}", m.from, m.to),
             }
-            if found == WANTED || (attempt >= 8 && found > 0) {
-                break;
-            }
         }
-        if let Some(net) = best {
-            let junction = build(&layout, &net, seed);
+        // Cheapest first; take the first that passes every check.
+        nets.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        for net in &nets {
+            let junction = build(&layout, net, seed);
             let topology = graph::validate(&junction.graph);
             let geometry = check::check(&junction);
             if topology.is_empty() && geometry.is_empty() {

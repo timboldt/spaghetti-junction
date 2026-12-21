@@ -23,14 +23,14 @@ pub fn check(j: &Junction) -> Vec<String> {
                 out.push(format!("edge {i}: ends far from node {node}"));
             }
         }
-        // Radius of the circle through points about 40 ft apart.
-        let span = 3;
+        // Radius of the circle through each three consecutive points.
+        let span = 1;
         for k in span..pts.len().saturating_sub(span) {
             let (a, b, c) = (pts[k - span], pts[k], pts[k + span]);
             let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
             if cross.abs() > 1e-9 {
                 let r = a.dist(b) * b.dist(c) * a.dist(c) / (2.0 * cross.abs());
-                if r < 149.0 {
+                if r < 150.0 {
                     out.push(format!("edge {i}: radius {r:.0} ft"));
                     break;
                 }
@@ -105,4 +105,16 @@ pub fn check(j: &Junction) -> Vec<String> {
     }
     out.truncate(20);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sample_seeds_meet_every_rule() {
+        for (roads, seed) in [(3, 1), (3, 123), (4, 1), (4, 2)] {
+            let j = crate::generate(roads, seed).unwrap_or_else(|e| panic!("{roads}/{seed}: {e}"));
+            assert!(crate::graph::validate(&j.graph).is_empty(), "{roads}/{seed}");
+            assert!(super::check(&j).is_empty(), "{roads}/{seed}: {:?}", super::check(&j));
+        }
+    }
 }

@@ -14,6 +14,8 @@ use std::f64::consts::PI;
 pub const RADII: [f64; 6] = [210.0, 300.0, 430.0, 620.0, 900.0, 1400.0];
 /// Cost of turning, in feet of pavement per radian at a one-foot radius.
 const TIGHTNESS: f64 = 500_000.0;
+/// Extra cost per radian a ramp turns beyond a half circle, which keeps loops rare.
+const LOOPING: f64 = 2600.0;
 /// Lateral offset of a ramp's auxiliary lane beside a freeway, and beside another ramp.
 const FREEWAY_AUX: f64 = 24.0;
 const RAMP_AUX: f64 = 18.0;
@@ -310,6 +312,17 @@ impl<'a> Grower<'a> {
         Some(crossings)
     }
 
+    /// Extra cost for a ramp that swings far from the middle of the interchange. Lanes that
+    /// lead in from the page edge don't count.
+    fn sprawl(&self, pts: &[V], from: &Port, to: &Port) -> f64 {
+        let skip = |p: &Port| if p.attach.is_none() { p.fixed.len() / 2 } else { 0 };
+        let far = pts[skip(from)..pts.len() - skip(to)]
+            .iter()
+            .map(|p| p.dist(self.layout.center))
+            .fold(0.0, f64::max);
+        7.0 * (far - 1300.0).max(0.0)
+    }
+
     fn assemble(from: &Port, to: &Port, curves: &[(Csc, Pose)]) -> Vec<V> {
         let mut pts = from.fixed.clone();
         for (c, start) in curves {
@@ -321,7 +334,7 @@ impl<'a> Grower<'a> {
 
     fn curve_cost(c: &Csc) -> f64 {
         let turn = c.turn0 + c.turn1;
-        c.length() + c.turn0 * TIGHTNESS / c.r0 + c.turn1 * TIGHTNESS / c.r1 + (turn - PI).max(0.0) * 900.0
+        c.length() + c.turn0 * TIGHTNESS / c.r0 + c.turn1 * TIGHTNESS / c.r1 + (turn - PI).max(0.0) * LOOPING
     }
 
     /// Cheapest drivable ramp for `m`, and add it to the network.
@@ -383,7 +396,7 @@ impl<'a> Grower<'a> {
         // Nothing direct fits: steer through an intermediate position and heading.
         if best.is_none() {
             let size = self.layout.size;
-            for _ in 0..30_000 {
+            for _ in 0..12_000 {
                 let (i, j) = (rng.int(from.len()), rng.int(to.len()));
                 let (a, b) = (&from[i], &to[j]);
                 let via = Pose {
@@ -411,6 +424,9 @@ impl<'a> Grower<'a> {
         }
 
         let Some((cost, i, j, pts)) = best else { return false };
+        // Sprawl counts when whole networks are compared, not when a ramp is chosen: squeezing
+        // early ramps into the middle only pushes later ones further out.
+        let sprawl = self.sprawl(&pts, &from[i], &to[j]);
         let (start, end) = (from[i].attach, to[j].attach);
         let id = self.net.paths.len();
 
@@ -449,7 +465,7 @@ impl<'a> Grower<'a> {
             self.nodes.push(self.net.paths[a.path].pts[a.idx]);
         }
         self.push_path(pts, false, m.from, m.to, start, end);
-        self.net.cost += cost;
+        self.net.cost += cost + sprawl;
         true
     }
 }

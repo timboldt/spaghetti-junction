@@ -1,0 +1,665 @@
+//! Growth: add one movement at a time as a ramp that leaves an existing carriageway of its
+//! origin's diverge tree and joins one of its destination's merge tree. Because a ramp can
+//! only leave pavement that carries traffic from the same origin (and before any merge),
+//! and only join pavement that carries traffic to the same destination (after any
+//! diverge), every trip makes all its splits before all its merges: no weaving.
+//!
+//! Each ramp is found by a hybrid A* search over position and heading whose moves are
+//! arcs of bounded curvature, with Dubins "shots" that connect a search state exactly to
+//! the start of an acceleration lane.
+
+use crate::geom::*;
+use crate::graph::Side;
+use crate::layout::{side_of_turn, STUB_LANES};
+use crate::network::*;
+use crate::output::SegGrid;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
+use std::time::Instant;
+
+pub const DEP_TAPER: f64 = 180.0;
+pub const ARR_TAPER: f64 = 220.0;
+pub const RAMP_LANES: u8 = 1;
+
+const STEP: f64 = 40.0;
+const SAMPLE: f64 = 8.0;
+const CURVS: [f64; 7] = [0.0, 1.0 / 1000.0, -1.0 / 1000.0, 1.0 / 480.0, -1.0 / 480.0, 1.0 / 230.0, -1.0 / 230.0];
+const SHOT_RADII: [f64; 3] = [240.0, 480.0, 950.0];
+const LEFT_PENALTY: f64 = 900.0;
+/// Within this distance of its own diverge/merge a ramp may run close beside its parent.
+const RELAX_R: f64 = 370.0;
+/// No crossings this close to a diverge or merge (keeps bridges off tapers and gores).
+const NODE_CLEAR: f64 = 230.0;
+const MARGIN: f64 = 120.0;
+/// Shallowest crossing the search will build (the hard rule is 20 degrees).
+const MIN_CROSS: f64 = 35.0 * std::f64::consts::PI / 180.0;
+/// Curvature cost: length * W_CURV * (k * R_REF)^2, so tight curves cost extra.
+const W_CURV: f64 = 0.35;
+const R_REF: f64 = 400.0;
+/// Cost per unit change of curvature (discourages wiggles).
+const W_DK: f64 = 15000.0;
+/// Cost per radian of turning, so a ramp never turns more than it has to.
+const W_TURN: f64 = 220.0;
+const NODE_GAP: f64 = 220.0;
+const END_GAP: f64 = 500.0;
+const CAND_STEP: f64 = 50.0;
+const MAX_EXPANSIONS: usize = 60000;
+const SHOTS_PER_EXPANSION: usize = 3;
+const H_WEIGHT: f64 = 1.8;
+
+#[derive(Clone, Debug)]
+struct Dep {
+    edge: usize,
+    s: f64,
+    side: Side,
+    free: bool,
+    node_pos: P,
+    prefix: Vec<P>,
+    start: Pose,
+    cost0: f64,
+    gap: f64,
+}
+
+#[derive(Clone, Debug)]
+struct Arr {
+    edge: usize,
+    t: f64,
+    side: Side,
+    free: bool,
+    node_pos: P,
+    suffix: Vec<P>,
+    goal: Pose,
+    cost0: f64,
+    gap: f64,
+}
+
+struct Seg {
+    edge: usize,
+    a: P,
+    b: P,
+    th: f64,
+    w: f64,
+}
+
+/// Static view of the network for one search.
+struct World {
+    size: f64,
+    ramp_w: f64,
+    grid: SegGrid,
+    segs: Vec<Seg>,
+    junctions: Vec<P>,
+    /// Points where two existing edges cross.
+    crossings: Vec<P>,
+}
+
+impl World {
+    fn new(net: &Network, ramp_w: f64) -> World {
+        let mut grid = SegGrid::new(64.0);
+        let mut segs = Vec::new();
+        for e in net.alive_edges() {
+            let ed = &net.edges[e];
+            let pts = resample(&ed.pts, 10.0);
+            for w in pts.windows(2) {
+                grid.insert(segs.len(), 0, w[0], w[1]);
+                segs.push(Seg { edge: e, a: w[0], b: w[1], th: (w[1] - w[0]).angle(), w: ed.width() });
+            }
+        }
+        let junctions = net
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NKind::Diverge(_) | NKind::Merge(_)))
+            .map(|n| n.pos)
+            .collect();
+        let mut crossings = Vec::new();
+        for (i, sg) in segs.iter().enumerate() {
+            for (j, _) in grid.query(sg.a, sg.b, 0.0) {
+                let o = &segs[j];
+                if j <= i || o.edge == sg.edge {
+                    continue;
+                }
+                if let Some((t, _)) = seg_intersect(sg.a, sg.b, o.a, o.b) {
+                    crossings.push(sg.a + (sg.b - sg.a) * t);
+                }
+            }
+        }
+        World { size: net.size, ramp_w, grid, segs, junctions, crossings }
+    }
+
+    /// May a new diverge or merge go here (away from existing bridges)?
+    fn node_site_ok(&self, at: P) -> bool {
+        self.crossings.iter().all(|c| c.dist(at) >= NODE_CLEAR)
+    }
+
+    /// Cost of driving along `pts` (first point is the start, already paid for), or None
+    /// if it collides. `exempt` lists (edge, node position) pairs the ramp may hug.
+    fn eval(&self, pts: &[P], exempt: &[(usize, P, bool)]) -> Option<f64> {
+        let extra: Vec<P> = exempt.iter().filter(|x| !x.2).map(|x| x.1).collect();
+        let mut cost = 0.0;
+        let lo = MARGIN;
+        let hi = self.size - MARGIN;
+        for k in 1..pts.len() {
+            let (q0, q) = (pts[k - 1], pts[k]);
+            if q.x < lo || q.y < lo || q.x > hi || q.y > hi {
+                return None;
+            }
+            let th = (q - q0).angle();
+            let len = q0.dist(q);
+            let mut bonus = false;
+            for (si, _) in self.grid.query(q, q, 64.0) {
+                let sg = &self.segs[si];
+                let (d, _) = seg_dist(q, sg.a, sg.b);
+                let relaxed = exempt.iter().find(|&&(e, c, _)| e == sg.edge && q.dist(c) < RELAX_R);
+                if let Some(&(_, _, free)) = relaxed {
+                    if d < 13.0 && !free {
+                        return None;
+                    }
+                    continue;
+                }
+                let need = (self.ramp_w + sg.w) / 2.0 + 10.0;
+                let ang = line_angle(th, sg.th);
+                if d < need {
+                    if ang < MIN_CROSS {
+                        return None;
+                    }
+                } else if d < need + 30.0 && ang < 12f64.to_radians() {
+                    bonus = true;
+                }
+            }
+            for (si, _) in self.grid.query(q0, q, 0.0) {
+                let sg = &self.segs[si];
+                if let Some((t, _)) = seg_intersect(q0, q, sg.a, sg.b) {
+                    if let Some(&(_, _, free)) = exempt.iter().find(|&&(e, c, _)| e == sg.edge && q.dist(c) < RELAX_R) {
+                        if free {
+                            continue;
+                        }
+                        return None;
+                    }
+                    let ang = line_angle(th, sg.th);
+                    if ang < MIN_CROSS {
+                        return None;
+                    }
+                    let at = q0 + (q - q0) * t;
+                    let mut near = f64::INFINITY;
+                    for &j in self.junctions.iter().chain(extra.iter()) {
+                        near = near.min(j.dist(at));
+                    }
+                    if near < NODE_CLEAR {
+                        return None;
+                    }
+                    if near < 450.0 {
+                        cost += 200.0;
+                    }
+                    cost += 150.0 + 900.0 * ang.cos().powi(2);
+                }
+            }
+            cost += len * if bonus { 0.8 } else { 1.0 };
+        }
+        Some(cost)
+    }
+}
+
+fn curv_cost(k: f64, len: f64) -> f64 {
+    len * (W_CURV * (k * R_REF).powi(2) + W_TURN * k.abs())
+}
+
+/// Edges a new trip from road `i` may leave: reachable from its source through diverges only.
+fn out_tree(net: &Network, i: usize) -> Vec<usize> {
+    let src = net.nodes.iter().position(|n| n.kind == NKind::Source(i)).unwrap();
+    let mut stack = net.out_edges(src);
+    let mut out = Vec::new();
+    while let Some(e) = stack.pop() {
+        out.push(e);
+        let to = net.edges[e].to;
+        if let NKind::Diverge(_) = net.nodes[to].kind {
+            stack.extend(net.out_edges(to));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Edges a new trip to road `j` may join: reachable backwards from its sink through merges only.
+fn in_tree(net: &Network, j: usize) -> Vec<usize> {
+    let snk = net.nodes.iter().position(|n| n.kind == NKind::Sink(j)).unwrap();
+    let mut stack = net.in_edges(snk);
+    let mut out = Vec::new();
+    while let Some(e) = stack.pop() {
+        out.push(e);
+        let from = net.edges[e].from;
+        if let NKind::Merge(_) = net.nodes[from].kind {
+            stack.extend(net.in_edges(from));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn end_gap(kind: NKind) -> f64 {
+    match kind {
+        NKind::Source(_) | NKind::Sink(_) => END_GAP,
+        _ => NODE_GAP,
+    }
+}
+
+fn departures(net: &Network, world: &World, i: usize, ramp_w: f64) -> Vec<Dep> {
+    let mut deps = Vec::new();
+    for e in out_tree(net, i) {
+        let ed = &net.edges[e];
+        if net.nodes[ed.to].kind == NKind::FreeEnd {
+            let n = ed.pts.len();
+            let start = Pose { pos: ed.pts[n - 1], th: (ed.pts[n - 1] - ed.pts[n - 2]).angle() };
+            deps.push(Dep { edge: e, s: ed.len(), side: Side::R, free: true, node_pos: start.pos, prefix: vec![start.pos], start, cost0: 0.0, gap: 0.0 });
+            continue;
+        }
+        let cum = cum_len(&ed.pts);
+        let total = *cum.last().unwrap();
+        let s0 = end_gap(net.nodes[ed.from].kind);
+        let s1 = total - DEP_TAPER - end_gap(net.nodes[ed.to].kind);
+        let mut s = s0;
+        while s <= s1 {
+            for side in [Side::R, Side::L] {
+                let o = ed.width() / 2.0 + ramp_w / 2.0 + 2.0;
+                let base = sub_poly(&ed.pts, &cum, s, s + DEP_TAPER);
+                let prefix = offset(&resample(&base, 5.0), side.sign() * o);
+                let node_pos = pose_at(&ed.pts, &cum, s).pos;
+                if !world.node_site_ok(node_pos) {
+                    continue;
+                }
+                let th = pose_at(&ed.pts, &cum, s + DEP_TAPER).th;
+                let start = Pose { pos: *prefix.last().unwrap(), th };
+                let Some(c) = world.eval(&prefix, &[(e, node_pos, false)]) else { continue };
+                let cost0 = c + if side == Side::L { LEFT_PENALTY } else { 0.0 };
+                deps.push(Dep { edge: e, s, side, free: false, node_pos, prefix, start, cost0, gap: o - ed.width() / 2.0 });
+            }
+            s += CAND_STEP;
+        }
+    }
+    deps
+}
+
+fn arrivals(net: &Network, world: &World, j: usize, ramp_w: f64) -> Vec<Arr> {
+    let mut arrs = Vec::new();
+    for f in in_tree(net, j) {
+        let ed = &net.edges[f];
+        if net.nodes[ed.from].kind == NKind::FreeEnd {
+            let goal = Pose { pos: ed.pts[0], th: (ed.pts[1] - ed.pts[0]).angle() };
+            arrs.push(Arr { edge: f, t: 0.0, side: Side::R, free: true, node_pos: goal.pos, suffix: vec![goal.pos], goal, cost0: 0.0, gap: 0.0 });
+            continue;
+        }
+        let cum = cum_len(&ed.pts);
+        let total = *cum.last().unwrap();
+        let t0 = end_gap(net.nodes[ed.from].kind) + ARR_TAPER;
+        let t1 = total - end_gap(net.nodes[ed.to].kind);
+        let mut t = t0;
+        while t <= t1 {
+            for side in [Side::R, Side::L] {
+                let o = ed.width() / 2.0 + ramp_w / 2.0 + 2.0;
+                let base = sub_poly(&ed.pts, &cum, t - ARR_TAPER, t);
+                let suffix = offset(&resample(&base, 5.0), side.sign() * o);
+                let node_pos = pose_at(&ed.pts, &cum, t).pos;
+                if !world.node_site_ok(node_pos) {
+                    continue;
+                }
+                let th = pose_at(&ed.pts, &cum, t - ARR_TAPER).th;
+                let goal = Pose { pos: suffix[0], th };
+                let Some(c) = world.eval(&suffix, &[(f, node_pos, false)]) else { continue };
+                let cost0 = c + if side == Side::L { LEFT_PENALTY } else { 0.0 };
+                arrs.push(Arr { edge: f, t, side, free: false, node_pos, suffix, goal, cost0, gap: o - ed.width() / 2.0 });
+            }
+            t += CAND_STEP;
+        }
+    }
+    arrs
+}
+
+#[derive(Clone, Copy)]
+struct ANode {
+    pose: Pose,
+    k: f64,
+    g: f64,
+    parent: u32,
+    dep: u32,
+}
+
+#[derive(PartialEq)]
+struct Open {
+    f: f64,
+    n: u32,
+}
+impl Eq for Open {}
+impl PartialOrd for Open {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Open {
+    fn cmp(&self, o: &Self) -> Ordering {
+        // Min-heap on f, ties broken by insertion order.
+        o.f.partial_cmp(&self.f).unwrap_or(Ordering::Equal).then_with(|| o.n.cmp(&self.n))
+    }
+}
+
+struct Found {
+    cost: f64,
+    node: u32,
+    arr: usize,
+    shot: Dubins,
+}
+
+fn key(p: Pose) -> u64 {
+    let x = (p.pos.x / 40.0).floor() as i64 & 0xffff;
+    let y = (p.pos.y / 40.0).floor() as i64 & 0xffff;
+    let h = ((mod2pi(p.th) / TAU * 48.0).round() as i64).rem_euclid(48);
+    ((x as u64) << 24) | ((y as u64) << 8) | h as u64
+}
+
+/// The result of routing one movement.
+pub struct Ramp {
+    pub pts: Vec<P>,
+    pub cost: f64,
+    dep: Dep,
+    arr: Arr,
+}
+
+/// Search for the cheapest ramp for movement (i, j).
+fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> {
+    let stub_free = |kind: NKind, road: usize| {
+        net.alive_edges().any(|e| {
+            let ed = &net.edges[e];
+            ed.kind == EdgeKind::Stub
+                && match kind {
+                    NKind::Source(_) => net.nodes[ed.from].kind == NKind::Source(road) && net.nodes[ed.to].kind == NKind::FreeEnd,
+                    _ => net.nodes[ed.to].kind == NKind::Sink(road) && net.nodes[ed.from].kind == NKind::FreeEnd,
+                }
+        })
+    };
+    let lanes = if stub_free(NKind::Source(i), i) || stub_free(NKind::Sink(j), j) { STUB_LANES } else { RAMP_LANES };
+    let ramp_w = LANE * lanes as f64;
+    let world = World::new(net, ramp_w);
+    let deps = departures(net, &world, i, ramp_w);
+    let arrs = arrivals(net, &world, j, ramp_w);
+    if std::env::var_os("SJ_LOG2").is_some() {
+        let mut by: std::collections::BTreeMap<(usize, &str), Vec<i64>> = Default::default();
+        for a in &arrs {
+            by.entry((a.edge, a.side.as_str())).or_default().push(a.t as i64);
+        }
+        for ((e, sd), ts) in by {
+            eprintln!("      arr edge {e} ({:?}, len {:.0}, movs {:?}) side {sd}: {:?}", net.edges[e].kind, net.edges[e].len(), net.edges[e].movs, ts);
+        }
+        let mut by: std::collections::BTreeMap<(usize, &str), Vec<i64>> = Default::default();
+        for d in &deps {
+            by.entry((d.edge, d.side.as_str())).or_default().push(d.s as i64);
+        }
+        for ((e, sd), ts) in by {
+            eprintln!("      dep edge {e} ({:?}, len {:.0}, movs {:?}) side {sd}: {:?}", net.edges[e].kind, net.edges[e].len(), net.edges[e].movs, ts);
+        }
+    }
+    if deps.is_empty() || arrs.is_empty() {
+        return None;
+    }
+
+    let h = |q: P| -> f64 {
+        let mut best = f64::INFINITY;
+        for a in &arrs {
+            best = best.min(a.goal.pos.dist(q) * 0.8 + a.cost0);
+        }
+        best
+    };
+
+    let mut nodes: Vec<ANode> = Vec::new();
+    let mut open = BinaryHeap::new();
+    let mut best_g: HashMap<u64, f64> = HashMap::new();
+    for (di, d) in deps.iter().enumerate() {
+        let n = ANode { pose: d.start, k: 0.0, g: d.cost0, parent: u32::MAX, dep: di as u32 };
+        let kk = key(n.pose);
+        if best_g.get(&kk).is_some_and(|&g| g <= n.g) {
+            continue;
+        }
+        best_g.insert(kk, n.g);
+        open.push(Open { f: n.g + H_WEIGHT * h(n.pose.pos), n: nodes.len() as u32 });
+        nodes.push(n);
+    }
+
+    let mut found: Option<Found> = None;
+    let mut expansions = 0;
+    let mut pts = Vec::with_capacity(256);
+    let mut goal_order: Vec<(f64, usize)> = Vec::with_capacity(arrs.len());
+    let mut shots: Vec<(f64, usize, Dubins)> = Vec::new();
+    while let Some(Open { n: ni, .. }) = open.pop() {
+        let node = nodes[ni as usize];
+        if best_g.get(&key(node.pose)).is_some_and(|&g| g < node.g) {
+            continue;
+        }
+        let best_cost = found.as_ref().map_or(f64::INFINITY, |f| f.cost);
+        if node.g + h(node.pose.pos) >= best_cost {
+            break;
+        }
+        expansions += 1;
+        if expansions > MAX_EXPANSIONS || (expansions % 256 == 0 && Instant::now() > deadline) {
+            break;
+        }
+        let dep = &deps[node.dep as usize];
+
+        // Dubins shots to the nearest goals.
+        goal_order.clear();
+        for (ai, a) in arrs.iter().enumerate() {
+            goal_order.push((a.goal.pos.dist(node.pose.pos) + a.cost0, ai));
+        }
+        let take = 5.min(goal_order.len());
+        goal_order.select_nth_unstable_by(take - 1, |a, b| a.partial_cmp(b).unwrap());
+        goal_order[..take].sort_by(|a, b| a.partial_cmp(b).unwrap());
+        shots.clear();
+        let best_cost = found.as_ref().map_or(f64::INFINITY, |f| f.cost);
+        for &(_, ai) in &goal_order[..take] {
+            let arr = &arrs[ai];
+            for r in SHOT_RADII {
+                for w in dubins_all(node.pose, arr.goal, r) {
+                    let turn: f64 = (0..3).filter(|&s| w.kinds[s] != 0).map(|s| w.lens[s] / r).sum();
+                    if turn > 1.75 * std::f64::consts::PI {
+                        continue;
+                    }
+                    let mut c = node.g + arr.cost0 + w.length();
+                    let mut prev_k = node.k;
+                    for s in 0..3 {
+                        if w.lens[s] > 1e-6 {
+                            let k = w.kinds[s] as f64 / r;
+                            c += curv_cost(k, w.lens[s]) + W_DK * (k - prev_k).abs();
+                            prev_k = k;
+                        }
+                    }
+                    c += W_DK * prev_k.abs();
+                    if c < best_cost {
+                        shots.push((c, ai, w));
+                    }
+                }
+            }
+        }
+        shots.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for &(c, ai, w) in shots.iter().take(SHOTS_PER_EXPANSION) {
+            let best_cost = found.as_ref().map_or(f64::INFINITY, |f| f.cost);
+            if c >= best_cost {
+                break;
+            }
+            let arr = &arrs[ai];
+            pts.clear();
+            pts.push(node.pose.pos);
+            w.sample(node.pose, SAMPLE, &mut pts);
+            let Some(ec) = world.eval(&pts, &[(dep.edge, dep.node_pos, dep.free), (arr.edge, arr.node_pos, arr.free)]) else { continue };
+            // eval counts length (with discounts) and crossings; swap out the plain length.
+            let c = c + ec - w.length();
+            if c < best_cost {
+                found = Some(Found { cost: c, node: ni, arr: ai, shot: w });
+            }
+        }
+
+        // Drivable arc moves.
+        for &k in &CURVS {
+            pts.clear();
+            pts.push(node.pose.pos);
+            let pose = sample_arc(node.pose, k, STEP, SAMPLE, &mut pts);
+            let Some(ec) = world.eval(&pts, &[(dep.edge, dep.node_pos, dep.free)]) else { continue };
+            let g = node.g + ec + curv_cost(k, STEP) + W_DK * (k - node.k).abs();
+            let kk = key(pose);
+            if best_g.get(&kk).is_some_and(|&bg| bg <= g) {
+                continue;
+            }
+            best_g.insert(kk, g);
+            open.push(Open { f: g + H_WEIGHT * h(pose.pos), n: nodes.len() as u32 });
+            nodes.push(ANode { pose, k, g, parent: ni, dep: node.dep });
+        }
+    }
+
+    if std::env::var_os("SJ_LOG").is_some() {
+        eprintln!("    search {i}->{j}: {} deps, {} arrs, {expansions} expansions, open {}, found {:?}", deps.len(), arrs.len(), open.len(), found.as_ref().map(|f| f.cost as i64));
+    }
+    let f = found?;
+    // Reconstruct.
+    let mut chain = Vec::new();
+    let mut cur = f.node;
+    while cur != u32::MAX {
+        chain.push(cur);
+        cur = nodes[cur as usize].parent;
+    }
+    chain.reverse();
+    let dep = deps[nodes[f.node as usize].dep as usize].clone();
+    let arr = arrs[f.arr].clone();
+    let mut out = dep.prefix.clone();
+    for w in chain.windows(2) {
+        let (a, b) = (nodes[w[0] as usize], nodes[w[1] as usize]);
+        sample_arc(a.pose, b.k, STEP, SAMPLE, &mut out);
+    }
+    f.shot.sample(nodes[f.node as usize].pose, SAMPLE, &mut out);
+    out.extend_from_slice(&arr.suffix[1..]);
+    let pts = resample(&dedup(&out), 5.0);
+    Some(Ramp { pts, cost: f.cost, dep, arr })
+}
+
+fn dedup(pts: &[P]) -> Vec<P> {
+    let mut v: Vec<P> = Vec::with_capacity(pts.len());
+    for &q in pts {
+        if v.last().is_none_or(|l: &P| l.dist(q) > 1e-6) {
+            v.push(q);
+        }
+    }
+    v
+}
+
+fn opposite(s: Side) -> Side {
+    match s {
+        Side::L => Side::R,
+        Side::R => Side::L,
+    }
+}
+
+/// Insert a found ramp for movement m into the network.
+fn apply(net: &mut Network, m: (usize, usize), ramp: Ramp) {
+    let Ramp { pts, dep, arr, .. } = ramp;
+    let group = net.new_group();
+    let lanes = if dep.free || arr.free { STUB_LANES } else { RAMP_LANES };
+    let mut edge = NEdge {
+        from: 0,
+        to: 0,
+        pts,
+        lanes,
+        kind: EdgeKind::Ramp,
+        movs: vec![m],
+        branch_from: false,
+        branch_to: false,
+        group,
+        alive: true,
+        taper_start: None,
+        taper_end: None,
+    };
+    if dep.free {
+        let stub = &mut net.edges[dep.edge];
+        stub.alive = false;
+        let mut v = stub.pts.clone();
+        v.extend_from_slice(&edge.pts[1..]);
+        edge.pts = v;
+        edge.from = stub.from;
+    } else {
+        let (node, _, _) = net.split_edge(dep.edge, dep.s, NKind::Diverge(dep.side));
+        edge.from = node;
+        edge.branch_from = true;
+        edge.taper_start = Some(Taper { parent_side: opposite(dep.side), len: DEP_TAPER, gap: dep.gap });
+    }
+    if arr.free {
+        let stub = &mut net.edges[arr.edge];
+        stub.alive = false;
+        edge.pts.extend_from_slice(&stub.pts[1..]);
+        edge.to = stub.to;
+    } else {
+        let (node, _, _) = net.split_edge(arr.edge, arr.t, NKind::Merge(arr.side));
+        edge.to = node;
+        edge.branch_to = true;
+        edge.taper_end = Some(Taper { parent_side: opposite(arr.side), len: ARR_TAPER, gap: arr.gap });
+    }
+    let (from, to) = (edge.from, edge.to);
+    net.add_edge(edge);
+    // Upstream through diverges to the source, downstream through merges to the sink.
+    let mut n = from;
+    while let NKind::Diverge(_) = net.nodes[n].kind {
+        let e = net.in_edges(n)[0];
+        add_mov(&mut net.edges[e], m);
+        n = net.edges[e].from;
+    }
+    let mut n = to;
+    while let NKind::Merge(_) = net.nodes[n].kind {
+        let e = net.out_edges(n)[0];
+        add_mov(&mut net.edges[e], m);
+        n = net.edges[e].to;
+    }
+}
+
+fn add_mov(e: &mut NEdge, m: (usize, usize)) {
+    if !e.movs.contains(&m) {
+        e.movs.push(m);
+        e.movs.sort();
+    }
+}
+
+/// Movements still to be routed, in the default growth order: left turns first (they need
+/// the most room), then right turns (short, and able to share the left-turn ramps), each
+/// from the sharpest to the gentlest.
+pub fn pending_movements(net: &Network) -> Vec<(usize, usize)> {
+    let n = net.roads.len();
+    let mut v = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            if i == j || net.pairs.iter().any(|&(a, b)| (a, b) == (i, j) || (b, a) == (i, j)) {
+                continue;
+            }
+            let (ri, rj) = (&net.roads[i], &net.roads[j]);
+            let turn = wrap((-rj.dir).angle() - ri.dir.angle());
+            let right = side_of_turn(ri, rj) == Side::R;
+            v.push(((if right { 1 } else { 0 }, -(turn.abs() * 1000.0) as i64), (i, j)));
+        }
+    }
+    v.sort();
+    v.into_iter().map(|(_, m)| m).collect()
+}
+
+pub struct GrowResult {
+    pub net: Network,
+    pub failed: Option<(usize, usize)>,
+    pub log: Vec<String>,
+}
+
+/// Route every pending movement in `order`. Stops at the first movement with no route.
+pub fn grow(mut net: Network, order: &[(usize, usize)], deadline: Instant) -> GrowResult {
+    let mut log = Vec::new();
+    for &m in order {
+        let t0 = Instant::now();
+        match search(&net, m.0, m.1, deadline) {
+            Some(r) => {
+                log.push(format!("{}->{} cost {:.0} in {:.2}s", m.0, m.1, r.cost, t0.elapsed().as_secs_f64()));
+                apply(&mut net, m, r);
+            }
+            None => {
+                log.push(format!("{}->{} no route", m.0, m.1));
+                return GrowResult { net, failed: Some(m), log };
+            }
+        }
+    }
+    GrowResult { net, failed: None, log }
+}

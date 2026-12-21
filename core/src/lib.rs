@@ -37,15 +37,32 @@ pub fn generate(roads: usize, seed: u64) -> Result<Generated, Failure> {
     }
     let mut last = None;
     let attempts = if std::env::var_os("SJ_NORETRY").is_some() { 1 } else { 6 };
-    for _attempt in 0..attempts {
-        let r = grow::grow(base.clone(), &order, deadline);
+    let log = |r: &grow::GrowResult| {
         if std::env::var_os("SJ_LOG").is_some() {
             for l in &r.log {
                 eprintln!("  {l}");
             }
+            eprintln!("  total cost {:.0}, worst ratio {:.2}", r.cost, r.worst);
         }
+    };
+    for _attempt in 0..attempts {
+        let r = grow::grow(base.clone(), &order, deadline, grow::MAX_RIPUPS);
+        log(&r);
         match r.failed {
-            None => return finish(r.net, seed),
+            None => {
+                let mut best = r;
+                // A ramp with a long detour: try other growth orders, keep the cheapest.
+                if best.worst > 1.0 && std::env::var_os("SJ_ORDER").is_none() {
+                    for alt in grow::order_variants(&base) {
+                        let r2 = grow::grow(base.clone(), &alt, deadline, 2);
+                        log(&r2);
+                        if r2.failed.is_none() && r2.cost < best.cost {
+                            best = r2;
+                        }
+                    }
+                }
+                return finish(best.net, seed);
+            }
             Some(m) => {
                 // Route the troublesome movement earlier next time.
                 order.retain(|&x| x != m);

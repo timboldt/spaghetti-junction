@@ -717,6 +717,23 @@ fn add_mov(e: &mut NEdge, m: (usize, usize)) {
     }
 }
 
+/// Alternative growth orders, tried when the default one leaves a ramp with a long detour.
+pub fn order_variants(net: &Network) -> Vec<Vec<(usize, usize)>> {
+    let base = pending_movements(net);
+    let right = |m: &(usize, usize)| side_of_turn(&net.roads[m.0], &net.roads[m.1]) == Side::R;
+    let lefts: Vec<_> = base.iter().copied().filter(|m| !right(m)).collect();
+    let rights: Vec<_> = base.iter().copied().filter(|m| right(m)).collect();
+    let mut rev = lefts.clone();
+    rev.reverse();
+    rev.extend(rights.iter().copied());
+    let mut inter = Vec::new();
+    for k in 0..lefts.len().max(rights.len()) {
+        inter.extend(lefts.get(k).copied());
+        inter.extend(rights.get(k).copied());
+    }
+    vec![rev, inter]
+}
+
 /// Movements still to be routed, in the default growth order: left turns first (they need
 /// the most room), then right turns (short, and able to share the left-turn ramps), each
 /// from the sharpest to the gentlest.
@@ -731,7 +748,12 @@ pub fn pending_movements(net: &Network) -> Vec<(usize, usize)> {
             let (ri, rj) = (&net.roads[i], &net.roads[j]);
             let turn = wrap((-rj.dir).angle() - ri.dir.angle());
             let right = side_of_turn(ri, rj) == Side::R;
-            v.push(((if right { 1 } else { 0 }, -(turn.abs() * 1000.0) as i64), (i, j)));
+            let class = match std::env::var("SJ_MODE").as_deref() {
+                Ok("rights") => if right { 0 } else { 1 },
+                Ok("mixed") => 0,
+                _ => if right { 1 } else { 0 },
+            };
+            v.push(((class, -(turn.abs() * 1000.0) as i64), (i, j)));
         }
     }
     v.sort();
@@ -813,13 +835,19 @@ pub struct GrowResult {
     pub net: Network,
     pub failed: Option<(usize, usize)>,
     pub log: Vec<String>,
+    /// Sum of the search costs of the ramps as finally built.
+    pub cost: f64,
+    /// Worst ramp cost relative to what a typical ramp of its kind costs (>1 = detour).
+    pub worst: f64,
 }
 
-fn try_route(net: &mut Network, m: (usize, usize), deadline: Instant, log: &mut Vec<String>) -> bool {
+fn try_route(net: &mut Network, m: (usize, usize), deadline: Instant, log: &mut Vec<String>, costs: &mut Vec<((usize, usize), f64)>) -> bool {
     let t0 = Instant::now();
     match search(net, m.0, m.1, deadline) {
         Some(r) => {
             log.push(format!("{}->{} cost {:.0} in {:.2}s", m.0, m.1, r.cost, t0.elapsed().as_secs_f64()));
+            costs.retain(|c| c.0 != m);
+            costs.push((m, r.cost));
             apply(net, m, r);
             true
         }
@@ -860,21 +888,22 @@ fn blockers(net: &Network, base: &Network, m: (usize, usize), routed: &[(usize, 
     scored.into_iter().map(|(_, v)| v).collect()
 }
 
-const MAX_RIPUPS: usize = 6;
+pub const MAX_RIPUPS: usize = 6;
 
 /// Route every pending movement in `order`. When one finds no route, tear out a ramp that
 /// blocks it, route it, and route the torn-out ramp again.
-pub fn grow(mut net: Network, order: &[(usize, usize)], deadline: Instant) -> GrowResult {
+pub fn grow(mut net: Network, order: &[(usize, usize)], deadline: Instant, ripups: usize) -> GrowResult {
     let base = net.clone();
     let mut log = Vec::new();
     let mut routed: Vec<(usize, usize)> = Vec::new();
+    let mut costs = Vec::new();
     for &m in order {
-        if try_route(&mut net, m, deadline, &mut log) {
+        if try_route(&mut net, m, deadline, &mut log, &mut costs) {
             routed.push(m);
             continue;
         }
         let mut fixed = false;
-        for v in blockers(&net, &base, m, &routed, deadline).into_iter().take(MAX_RIPUPS) {
+        for v in blockers(&net, &base, m, &routed, deadline).into_iter().take(ripups) {
             if Instant::now() > deadline {
                 break;
             }
@@ -883,16 +912,23 @@ pub fn grow(mut net: Network, order: &[(usize, usize)], deadline: Instant) -> Gr
                 continue;
             }
             log.push(format!("  tear out {}->{} for {}->{}", v.0, v.1, m.0, m.1));
-            if try_route(&mut trial, m, deadline, &mut log) && try_route(&mut trial, v, deadline, &mut log) {
+            let mut tc = costs.clone();
+            if try_route(&mut trial, m, deadline, &mut log, &mut tc) && try_route(&mut trial, v, deadline, &mut log, &mut tc) {
                 net = trial;
+                costs = tc;
                 routed.push(m);
                 fixed = true;
                 break;
             }
         }
         if !fixed {
-            return GrowResult { net, failed: Some(m), log };
+            return GrowResult { net, failed: Some(m), log, cost: f64::INFINITY, worst: f64::INFINITY };
         }
     }
-    GrowResult { net, failed: None, log }
+    let cost = costs.iter().map(|c| c.1).sum();
+    let worst = costs.iter().map(|&(m, c)| {
+        let right = side_of_turn(&net.roads[m.0], &net.roads[m.1]) == Side::R;
+        c / if right { 3500.0 } else { 9000.0 }
+    }).fold(0.0, f64::max);
+    GrowResult { net, failed: None, log, cost, worst }
 }

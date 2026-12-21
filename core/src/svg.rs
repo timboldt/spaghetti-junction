@@ -7,7 +7,8 @@ use crate::output::SegGrid;
 use std::fmt::Write;
 
 const GRASS: &str = "#6f8c4c";
-const SHOULDER: &str = "#a9a597";
+const SHOULDER: &str = "#5c5e61";
+const CONCRETE: &str = "#b9b5aa";
 const ASPHALT: &str = "#46484c";
 const YELLOW: &str = "#e2c044";
 const WHITE: &str = "#f2f2ee";
@@ -40,11 +41,13 @@ fn profile(e: &NEdge) -> Profile {
     let total = *cum.last().unwrap();
     let w2 = e.width() / 2.0;
     let n = pts.len();
+    // Shoulders: narrower on the left, wider on the right, as built.
+    let (sl, sr) = if e.kind == EdgeKind::Ramp { (4.0, 6.0) } else { (6.0, 8.0) };
     let mut pr = Profile {
         lo: vec![-w2; n],
         hi: vec![w2; n],
-        lo_cas: vec![-w2 - 3.0; n],
-        hi_cas: vec![w2 + 3.0; n],
+        lo_cas: vec![-w2 - sl; n],
+        hi_cas: vec![w2 + sr; n],
         left: vec![(-w2 + 1.5, Style::Solid(YELLOW)); n],
         right: vec![(w2 - 1.5, Style::Solid(WHITE)); n],
         pts,
@@ -70,13 +73,13 @@ fn profile(e: &NEdge) -> Profile {
             if sgn > 0.0 {
                 pr.right[i] = line;
                 pr.left[i] = outer_line;
-                pr.hi_cas[i] = if par { hi } else { hi + 3.0 };
-                pr.lo_cas[i] = lo - 3.0;
+                pr.hi_cas[i] = if par { hi } else { hi + sr * smooth((s - t.len) / 80.0) };
+                pr.lo_cas[i] = lo - sl;
             } else {
                 pr.left[i] = line;
                 pr.right[i] = outer_line;
-                pr.lo_cas[i] = if par { lo } else { lo - 3.0 };
-                pr.hi_cas[i] = hi + 3.0;
+                pr.lo_cas[i] = if par { lo } else { lo - sl * smooth((s - t.len) / 80.0) };
+                pr.hi_cas[i] = hi + sr;
             }
         }
     }
@@ -195,6 +198,9 @@ pub fn render(net: &Network, seed: u64) -> String {
             let poly: Vec<P> = band(&pr.pts, &pr.lo, &pr.hi, r).into_iter().map(|q| q + p(10.0, 14.0)).collect();
             let _ = writeln!(s, "<path d=\"{}\" fill=\"#000\" opacity=\"0.38\" filter=\"url(#soft)\"/>", path_d(&poly, true));
         }
+        let edge_lo: Vec<f64> = pr.lo_cas.iter().zip(&pr.lo).map(|(c, l)| if c < l { c - 1.5 } else { *c }).collect();
+        let edge_hi: Vec<f64> = pr.hi_cas.iter().zip(&pr.hi).map(|(c, h)| if c > h { c + 1.5 } else { *c }).collect();
+        let _ = writeln!(s, "<path d=\"{}\" fill=\"{CONCRETE}\"/>", path_d(&band(&pr.pts, &edge_lo, &edge_hi, 0..n), true));
         let _ = writeln!(s, "<path d=\"{}\" fill=\"{SHOULDER}\"/>", path_d(&band(&pr.pts, &pr.lo_cas, &pr.hi_cas, 0..n), true));
         let _ = writeln!(s, "<path d=\"{}\" fill=\"{ASPHALT}\"/>", path_d(&band(&pr.pts, &pr.lo, &pr.hi, 0..n), true));
         // Lane dividers.

@@ -12,7 +12,6 @@ use crate::geom::*;
 use crate::graph::Side;
 use crate::layout::{side_of_turn, STUB_LANES};
 use crate::network::*;
-use crate::output::SegGrid;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 use std::time::Instant;
@@ -31,6 +30,10 @@ const RELAX_R: f64 = 370.0;
 /// No crossings this close to a diverge or merge (keeps bridges off tapers and gores).
 const NODE_CLEAR: f64 = 230.0;
 const MARGIN: f64 = 120.0;
+/// Gap between lane edges of roads that do not meet (room for both shoulders).
+const CLEAR_GAP: f64 = 18.0;
+/// Half the length of an indexed segment (they are bucketed by midpoint).
+const SEG_REACH: f64 = 6.0;
 /// Shallowest crossing the search will build (the hard rule is 20 degrees).
 const MIN_CROSS: f64 = 35.0 * std::f64::consts::PI / 180.0;
 /// Curvature cost: length * W_CURV * (k * R_REF)^2, so tight curves cost extra.
@@ -90,11 +93,48 @@ struct Seg {
     b_end: bool,
 }
 
+/// Dense uniform grid of short segments, each bucketed by its midpoint.
+struct DenseGrid {
+    cell: f64,
+    n: usize,
+    cells: Vec<Vec<u32>>,
+}
+
+impl DenseGrid {
+    fn new(size: f64, cell: f64) -> Self {
+        let n = (size / cell).ceil() as usize + 1;
+        DenseGrid { cell, n, cells: vec![Vec::new(); n * n] }
+    }
+    fn idx(&self, v: f64) -> usize {
+        ((v / self.cell).floor().max(0.0) as usize).min(self.n - 1)
+    }
+    fn insert(&mut self, i: u32, mid: P) {
+        let (x, y) = (self.idx(mid.x), self.idx(mid.y));
+        self.cells[y * self.n + x].push(i);
+    }
+    /// Visit segments whose midpoint lies within the box around a..b grown by r.
+    #[inline]
+    fn visit(&self, a: P, b: P, r: f64, mut f: impl FnMut(usize) -> bool) -> bool {
+        let (x0, x1) = (self.idx(a.x.min(b.x) - r), self.idx(a.x.max(b.x) + r));
+        let (y0, y1) = (self.idx(a.y.min(b.y) - r), self.idx(a.y.max(b.y) + r));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for &i in &self.cells[y * self.n + x] {
+                    if !f(i as usize) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
 /// Static view of the network for one search.
 struct World {
     size: f64,
     ramp_w: f64,
-    grid: SegGrid,
+    grid: DenseGrid,
     segs: Vec<Seg>,
     junctions: Vec<P>,
     /// Points where two existing edges cross.
@@ -103,14 +143,14 @@ struct World {
 
 impl World {
     fn new(net: &Network, ramp_w: f64) -> World {
-        let mut grid = SegGrid::new(64.0);
+        let mut grid = DenseGrid::new(net.size, 40.0);
         let mut segs = Vec::new();
         for e in net.alive_edges() {
             let ed = &net.edges[e];
             let pts = resample(&ed.pts, 10.0);
             let last = pts.len() - 2;
             for (k, w) in pts.windows(2).enumerate() {
-                grid.insert(segs.len(), 0, w[0], w[1]);
+                grid.insert(segs.len() as u32, (w[0] + w[1]) * 0.5);
                 segs.push(Seg { edge: e, a: w[0], b: w[1], th: (w[1] - w[0]).angle(), w: ed.width(), a_end: k == 0, b_end: k == last });
             }
         }
@@ -122,15 +162,15 @@ impl World {
             .collect();
         let mut crossings = Vec::new();
         for (i, sg) in segs.iter().enumerate() {
-            for (j, _) in grid.query(sg.a, sg.b, 0.0) {
+            grid.visit(sg.a, sg.b, SEG_REACH, |j| {
                 let o = &segs[j];
-                if j <= i || o.edge == sg.edge {
-                    continue;
+                if j > i && o.edge != sg.edge {
+                    if let Some((t, _)) = seg_intersect(sg.a, sg.b, o.a, o.b) {
+                        crossings.push(sg.a + (sg.b - sg.a) * t);
+                    }
                 }
-                if let Some((t, _)) = seg_intersect(sg.a, sg.b, o.a, o.b) {
-                    crossings.push(sg.a + (sg.b - sg.a) * t);
-                }
-            }
+                true
+            });
         }
         World { size: net.size, ramp_w, grid, segs, junctions, crossings }
     }
@@ -155,42 +195,52 @@ impl World {
             let th = (q - q0).angle();
             let len = q0.dist(q);
             let mut bonus = false;
-            for (si, _) in self.grid.query(q, q, 64.0) {
+            let mut ok = true;
+            self.grid.visit(q, q, 64.0 + SEG_REACH, |si| {
                 let sg = &self.segs[si];
                 let (d, t) = seg_dist(q, sg.a, sg.b);
+                if d > 64.0 {
+                    return true;
+                }
                 let relaxed = exempt.iter().find(|&&(e, c, _)| e == sg.edge && q.dist(c) < RELAX_R);
                 if let Some(&(_, _, free)) = relaxed {
                     if d < 13.0 && !free {
-                        return None;
+                        ok = false;
                     }
-                    continue;
+                    return ok;
                 }
-                let need = (self.ramp_w + sg.w) / 2.0 + 10.0;
+                let need = (self.ramp_w + sg.w) / 2.0 + CLEAR_GAP;
                 let ang = line_angle(th, sg.th);
                 if d < need {
                     if ang < MIN_CROSS {
-                        return None;
+                        ok = false;
                     }
                     // Steep is fine only for a real crossing, never for grazing an edge's tip.
                     if d < 14.0 && ((sg.a_end && t <= 0.0) || (sg.b_end && t >= 1.0)) {
-                        return None;
+                        ok = false;
                     }
                 } else if d < need + 30.0 && ang < 12f64.to_radians() {
                     bonus = true;
                 }
+                ok
+            });
+            if !ok {
+                return None;
             }
-            for (si, _) in self.grid.query(q0, q, 0.0) {
+            let mut extra_cost = 0.0;
+            self.grid.visit(q0, q, SEG_REACH, |si| {
                 let sg = &self.segs[si];
                 if let Some((t, _)) = seg_intersect(q0, q, sg.a, sg.b) {
                     if let Some(&(_, _, free)) = exempt.iter().find(|&&(e, c, _)| e == sg.edge && q.dist(c) < RELAX_R) {
-                        if free {
-                            continue;
+                        if !free {
+                            ok = false;
                         }
-                        return None;
+                        return ok;
                     }
                     let ang = line_angle(th, sg.th);
                     if ang < MIN_CROSS {
-                        return None;
+                        ok = false;
+                        return false;
                     }
                     let at = q0 + (q - q0) * t;
                     let mut near = f64::INFINITY;
@@ -198,14 +248,20 @@ impl World {
                         near = near.min(j.dist(at));
                     }
                     if near < NODE_CLEAR {
-                        return None;
+                        ok = false;
+                        return false;
                     }
                     if near < 450.0 {
-                        cost += 200.0;
+                        extra_cost += 200.0;
                     }
-                    cost += 150.0 + 900.0 * ang.cos().powi(2);
+                    extra_cost += 150.0 + 900.0 * ang.cos().powi(2);
                 }
+                true
+            });
+            if !ok {
+                return None;
             }
+            cost += extra_cost;
             cost += len * if bonus { 0.8 } else { 1.0 };
             if cost > budget {
                 return None;

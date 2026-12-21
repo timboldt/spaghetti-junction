@@ -5,12 +5,18 @@ export interface GeomParams {
   center: Vec;
   /** Width of a single traffic lane stroke. */
   roadWidth: number;
+  /** Spacing between adjacent lane centerlines (through lanes, and the ramp
+   *  lane's offset beyond them). */
+  laneGap: number;
   casing: number;
   bridgeGap: number;
   /** Length of the stub from the page edge before the first peel/join slot. */
   stubLength: number;
   /** Spacing between successive peel/join slots along a road's local comb spine. */
   slotSpacing: number;
+  /** Length of the straight deceleration/acceleration lane a ramp runs parallel
+   *  and adjacent to the through lanes before curving away (or after curving in). */
+  taperLength: number;
   /** Turns sharper than this (radians) render as a looping cloverleaf ramp instead of
    *  following the grown tree's path directly. */
   loopTurnThreshold: number;
@@ -34,13 +40,15 @@ export function defaultParams(n: number): GeomParams {
     page: { w: size, h: size },
     center: { x: half, y: half },
     roadWidth: 5.5,
+    laneGap: 9,
     casing: 1.4,
     bridgeGap: 2.4,
     stubLength: 26,
-    slotSpacing: 30,
+    slotSpacing: 34,
+    taperLength: 26,
     loopTurnThreshold: (140 * Math.PI) / 180,
     loopRadius: 24,
-    rMinCurve: 3,
+    rMinCurve: 2,
     minCrossingAngle: (15 * Math.PI) / 180,
     minNodeSeparation: 34,
   };

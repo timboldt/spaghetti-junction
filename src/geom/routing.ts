@@ -34,7 +34,12 @@ interface CombGeom {
   spineEnds: Map<number, { edge: Vec; deep: Vec; kind: "entrance" | "exit"; road: number }>;
 }
 
-/** Positions of every comb slot along its road's short local spine. */
+/**
+ * Positions of every comb slot along its road's short local spine. Each road shows
+ * two through lanes (offset ±1.5·laneGap, the spine); every ramp attaches one lane
+ * further out (±3·laneGap) — an outer, shoulder-side lane the through traffic never
+ * touches, exactly like a real exit/entrance lane.
+ */
 function combGeometry(ic: Interchange): CombGeom {
   const { params, roads, topology } = ic;
   const peel = new Map<MovementId, Vec>();
@@ -42,14 +47,21 @@ function combGeometry(ic: Interchange): CombGeom {
   const spineEnds = new Map<number, { edge: Vec; deep: Vec; kind: "entrance" | "exit"; road: number }>();
   topology.combs.forEach((comb, i) => {
     const road = roads[comb.road]!;
-    const lateral = mul(rightOf(road.dir), comb.kind === "entrance" ? params.roadWidth : -params.roadWidth);
-    const at = (depth: number): Vec => add(add(road.anchor, mul(road.dir, depth)), lateral);
+    const sign = comb.kind === "entrance" ? 1 : -1;
+    const rampLateral = mul(rightOf(road.dir), sign * params.laneGap * 3);
+    const throughLateral = mul(rightOf(road.dir), sign * params.laneGap * 1.5);
+    const at = (depth: number, lateral: Vec): Vec => add(add(road.anchor, mul(road.dir, depth)), lateral);
     comb.slots.forEach((slot, t) => {
-      const p = at(params.stubLength + (t + 1) * params.slotSpacing);
+      const p = at(params.stubLength + (t + 1) * params.slotSpacing, rampLateral);
       (comb.kind === "entrance" ? peel : join).set(slot.movement, p);
     });
     const deepDepth = params.stubLength + comb.slots.length * params.slotSpacing;
-    spineEnds.set(i, { edge: at(0), deep: at(deepDepth), kind: comb.kind, road: comb.road });
+    spineEnds.set(i, {
+      edge: at(0, throughLateral),
+      deep: at(deepDepth, throughLateral),
+      kind: comb.kind,
+      road: comb.road,
+    });
   });
   return { peel, join, spineEnds };
 }
@@ -145,6 +157,14 @@ export function routeInterchange(ic: Interchange): Routed {
           `${(1 / maxK).toFixed(1)} below bound ${params.rMinCurve}`,
       );
     }
+
+    // Deceleration/acceleration lanes: straight, parallel to the road, running
+    // right alongside its through lanes — the ramp reads as its own lane easing
+    // out of (or into) traffic rather than peeling off from a single point.
+    const taperIn = RampPath.line(sub(peel, mul(departTangent, params.taperLength)), peel);
+    const taperOut = RampPath.line(join, add(join, mul(arriveTangent, params.taperLength)));
+    path = RampPath.join(taperIn, path, taperOut);
+
     ramps[m.id] = { movement: m.id, path, z: -dist(peel, join) };
   }
 

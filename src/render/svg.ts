@@ -1,5 +1,5 @@
 import { findCrossings, mergeWindows, slicePolyline, type Crossing, type Drawable } from "../geom/crossings";
-import { f } from "../geom/path";
+import { f, type Polyline } from "../geom/path";
 import { add, dist, mul, rightOf } from "../geom/vec";
 import type { Routed } from "../geom/routing";
 import { darkTheme, type Theme } from "./theme";
@@ -17,7 +17,12 @@ export interface RenderOptions {
 interface Piece {
   id: number;
   z: number;
-  svgPath: string;
+  /** SVG path data for each visual lane line: two parallel through lanes for a
+   *  spine, one for a ramp. */
+  lanes: string[];
+  /** Casing/halo width spanning every lane in this piece, including the gap
+   *  between them. */
+  casingWidth: number;
   color: string;
   /** Roads this piece touches, for the same-road-fan crossing exclusion. */
   roads: number[];
@@ -29,7 +34,9 @@ interface Piece {
  * Every ramp and comb spine is stroked casing-then-fill in ascending z order; before
  * an upper piece is drawn, background-colored "halo windows" are stroked along its
  * own geometry at each crossing point, severing the lower piece there — the classic
- * drawn-interchange bridge gap.
+ * drawn-interchange bridge gap. Spines (through traffic) render as two lanes;
+ * ramps (exit/entrance traffic) render as one, with a straight taper visible
+ * alongside the through lanes before it curves away.
  */
 export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
   const theme = options.theme ?? darkTheme;
@@ -38,17 +45,23 @@ export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
   const { ic } = routed;
   const { w, h } = ic.params.page;
   const width = ic.params.roadWidth;
-  const casingWidth = width + 2 * ic.params.casing;
+  const rampCasingWidth = width + 2 * ic.params.casing;
+  const spineCasingWidth = ic.params.laneGap + width + 2 * ic.params.casing;
 
   const pieces: Piece[] = [];
+  const centerlines: Polyline[] = [];
   for (const spine of routed.spines) {
+    const laneA = spine.path.offset(ic.params.laneGap / 2);
+    const laneB = spine.path.offset(-ic.params.laneGap / 2);
     pieces.push({
       id: pieces.length,
       z: spine.z,
-      svgPath: spine.path.svgPathData(),
+      lanes: [laneA.svgPathData(), laneB.svgPathData()],
+      casingWidth: spineCasingWidth,
       color: theme.monoFill,
       roads: [spine.road],
     });
+    centerlines.push(spine.path.flatten());
   }
   for (const ramp of routed.ramps) {
     const movement = ic.movements[ramp.movement]!;
@@ -58,13 +71,14 @@ export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
     pieces.push({
       id: pieces.length,
       z: ramp.z,
-      svgPath: ramp.path.svgPathData(),
+      lanes: [ramp.path.svgPathData()],
+      casingWidth: rampCasingWidth,
       color,
       roads: [movement.from, movement.to],
     });
+    centerlines.push(ramp.path.flatten());
   }
-  const polylines = [...routed.spines.map((s) => s.path.flatten()), ...routed.ramps.map((r) => r.path.flatten())];
-  const drawables: Drawable[] = pieces.map((p, i) => ({ id: p.id, z: p.z, poly: polylines[i]!, joints: [] }));
+  const drawables: Drawable[] = pieces.map((p, i) => ({ id: p.id, z: p.z, poly: centerlines[i]!, joints: [] }));
 
   const roadAnchors = ic.roads.map((r) => r.anchor);
   const fanRadius = ic.params.stubLength + 6 * width;
@@ -74,11 +88,13 @@ export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
 
   const windows = new Map<number, [number, number][]>();
   for (const c of crossings) {
+    const upperCasing = pieces[c.upper]!.casingWidth;
+    const lowerCasing = pieces[c.lower]!.casingWidth;
     const sin = Math.max(Math.sin(c.angle), 0.12);
     const tan = Math.max(Math.tan(c.angle), 0.12);
     const halfLen = Math.min(
-      (casingWidth + 2 * ic.params.bridgeGap) / 2 / tan + casingWidth / 2 / sin + 2.5,
-      4 * casingWidth,
+      (upperCasing + 2 * ic.params.bridgeGap) / 2 / tan + lowerCasing / 2 / sin + 2.5,
+      4 * upperCasing,
     );
     let list = windows.get(c.upper);
     if (!list) windows.set(c.upper, (list = []));
@@ -98,13 +114,15 @@ export function renderSvg(routed: Routed, options: RenderOptions = {}): string {
       if (pts.length < 2) continue;
       const data = `M ${pts.map((p) => `${f(p.x)} ${f(p.y)}`).join(" L ")}`;
       parts.push(
-        `<path d="${data}" fill="none" stroke="${theme.background}" stroke-width="${f(casingWidth + 2 * ic.params.bridgeGap)}" stroke-linecap="butt"/>`,
+        `<path d="${data}" fill="none" stroke="${theme.background}" stroke-width="${f(piece.casingWidth + 2 * ic.params.bridgeGap)}" stroke-linecap="butt"/>`,
       );
     }
-    parts.push(
-      `<path d="${piece.svgPath}" fill="none" stroke="${theme.casing}" stroke-width="${f(casingWidth)}" stroke-linecap="round"/>`,
-      `<path d="${piece.svgPath}" fill="none" stroke="${piece.color}" stroke-width="${f(width)}" stroke-linecap="round"/>`,
-    );
+    for (const lane of piece.lanes) {
+      parts.push(
+        `<path d="${lane}" fill="none" stroke="${theme.casing}" stroke-width="${f(width + 2 * ic.params.casing)}" stroke-linecap="round"/>`,
+        `<path d="${lane}" fill="none" stroke="${piece.color}" stroke-width="${f(width)}" stroke-linecap="round"/>`,
+      );
+    }
   }
 
   if (labels) {

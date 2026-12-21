@@ -95,6 +95,24 @@ def check(doc):
             area2 = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
             if area2 > 0 and ab * bc * ca / (2 * area2) < 150:
                 p.append(f"edge {e['id']} radius {ab * bc * ca / (2 * area2):.1f}"); break
+    # An edge must not cross or come back alongside itself.
+    for e in edges:
+        pts = e["points"]
+        segs = list(zip(pts, pts[1:]))
+        for i in range(len(segs)):
+            for j in range(i + 3, len(segs)):
+                a, b = segs[i]; c, d = segs[j]
+                if max(a[0], b[0]) + 12 < min(c[0], d[0]) or max(c[0], d[0]) + 12 < min(a[0], b[0]):
+                    continue
+                if max(a[1], b[1]) + 12 < min(c[1], d[1]) or max(c[1], d[1]) + 12 < min(a[1], b[1]):
+                    continue
+                arc = sum(math.dist(*segs[k]) for k in range(i, j))
+                if intersect(a, b, c, d) or (arc > 60 and seg_dist(a, c, d) < 12):
+                    p.append(f"edge {e['id']} meets itself near ({a[0]:.0f},{a[1]:.0f})")
+                    break
+            else:
+                continue
+            break
     for x in doc["nodes"]:
         hs = [angle((e["points"][-1][0] - e["points"][-2][0], e["points"][-1][1] - e["points"][-2][1])) for e in ins[x["id"]]]
         hs += [angle((e["points"][1][0] - e["points"][0][0], e["points"][1][1] - e["points"][0][1])) for e in outs[x["id"]]]

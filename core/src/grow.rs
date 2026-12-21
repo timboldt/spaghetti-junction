@@ -565,6 +565,21 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
             // eval counts length (with discounts) and crossings; swap out the plain length.
             let c = c + ec - w.length();
             if c < best_cost {
+                // The whole ramp must not cross or graze itself.
+                let mut full: Vec<P> = Vec::new();
+                let mut cur = ni;
+                while cur != u32::MAX {
+                    full.push(nodes[cur as usize].pose.pos);
+                    cur = nodes[cur as usize].parent;
+                }
+                full.reverse();
+                let mut all = dep.prefix.clone();
+                all.extend_from_slice(&full);
+                all.extend_from_slice(&pts[1..]);
+                all.extend_from_slice(&arr.suffix[1..]);
+                if self_conflict(&dedup(&all)) {
+                    continue;
+                }
                 found = Some(Found { cost: c, node: ni, arr: ai, shot: w });
             }
         }
@@ -662,29 +677,59 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
         j = choice[j].0;
     }
     conns.reverse();
-    let mut out = dep.prefix.clone();
-    for (i, j, c) in conns {
-        match c {
-            Conn::Shot(w) => {
-                w.sample(way[i], SAMPLE, &mut out);
-            }
-            Conn::Orig if j < chain.len() => {
-                let b = nodes[chain[j] as usize];
-                sample_arc(way[i], b.k, STEP, SAMPLE, &mut out);
-            }
-            Conn::Orig => {
-                f.shot.sample(way[i], SAMPLE, &mut out);
+    let build = |conns: &[(usize, usize, Conn)]| -> Vec<P> {
+        let mut out = dep.prefix.clone();
+        for &(i, j, c) in conns {
+            match c {
+                Conn::Shot(w) => {
+                    w.sample(way[i], SAMPLE, &mut out);
+                }
+                Conn::Orig if j < chain.len() => {
+                    let b = nodes[chain[j] as usize];
+                    sample_arc(way[i], b.k, STEP, SAMPLE, &mut out);
+                }
+                Conn::Orig => {
+                    f.shot.sample(way[i], SAMPLE, &mut out);
+                }
             }
         }
+        out.extend_from_slice(&arr.suffix[1..]);
+        out
+    };
+    let mut out = build(&conns);
+    let mut smoothed = true;
+    if self_conflict(&dedup(&out)) {
+        let orig: Vec<(usize, usize, Conn)> = (0..n).map(|i| (i, i + 1, Conn::Orig)).collect();
+        out = build(&orig);
+        smoothed = false;
     }
-    let cost = f.cost - (dp_orig_total(&dp, n, &orig_cost) - dp[n]);
-    out.extend_from_slice(&arr.suffix[1..]);
+    if self_conflict(&dedup(&out)) {
+        return None;
+    }
+    let cost = if smoothed { f.cost - ((0..n).map(&orig_cost).sum::<f64>() - dp[n]) } else { f.cost };
     let pts = resample(&dedup(&out), 5.0);
     Some(Ramp { pts, cost, dep, arr })
 }
 
-fn dp_orig_total(_dp: &[f64], n: usize, orig: &dyn Fn(usize) -> f64) -> f64 {
-    (0..n).map(orig).sum()
+/// Does a path cross itself or come back within 14 ft of itself?
+fn self_conflict(pts: &[P]) -> bool {
+    let r = resample(pts, 10.0);
+    let n = r.len();
+    for i in 0..n.saturating_sub(1) {
+        for j in (i + 7)..n.saturating_sub(1) {
+            let (a, b, c, d) = (r[i], r[i + 1], r[j], r[j + 1]);
+            if a.dist(c) > 40.0 {
+                continue;
+            }
+            if seg_intersect(a, b, c, d).is_some()
+                || seg_dist(a, c, d).0 < 14.0
+                || seg_dist(c, a, b).0 < 14.0
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn dedup(pts: &[P]) -> Vec<P> {

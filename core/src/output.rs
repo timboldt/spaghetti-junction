@@ -155,6 +155,15 @@ impl Output {
             if d0 > 40.0 || d1 > 40.0 {
                 probs.push(format!("edge {} ends are {d0:.1}/{d1:.1} ft from its nodes", e.id));
             }
+            'outer: for i in 0..pts.len().saturating_sub(1) {
+                for j in (i + 7)..pts.len().saturating_sub(1) {
+                    let (a, b, c, d) = (pts[i], pts[i + 1], pts[j], pts[j + 1]);
+                    if a.dist(c) < 40.0 && (seg_intersect(a, b, c, d).is_some() || seg_dist(a, c, d).0 < 12.0) {
+                        probs.push(format!("edge {} crosses or grazes itself near ({:.0},{:.0})", e.id, a.x, a.y));
+                        break 'outer;
+                    }
+                }
+            }
             for (k, w) in pts.windows(3).enumerate() {
                 let kappa = curvature3(w[0], w[1], w[2]).abs();
                 if kappa > 1.0 / MIN_RADIUS {

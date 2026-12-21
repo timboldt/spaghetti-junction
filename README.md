@@ -7,6 +7,30 @@ exit with interstate-style ramps. No traffic lights, no roundabouts, and **no we
 they're drawn as over/under bridges, and hard reversals get a real 270°-ish cloverleaf
 loop instead of a tight direct turn.
 
+## Rust rewrite (in progress, see PLAN.md)
+
+Steps 1-3 of the build order are done: a Cargo workspace with `core` (package `junction-core`),
+`cli` and a stub `web` crate. The TypeScript version below is untouched until step 7.
+
+```sh
+cargo run --release -p cli -- --roads 4 --seed 7 --svg out.svg --json out.json
+cargo test --release                       # validator, geometry, Dubins, a few full seeds
+SWEEP_ROADS=4 SWEEP_FROM=1 SWEEP_TO=301 \
+  cargo test --release -p junction-core --test sweep sweep -- --ignored --nocapture
+cargo check -p web --target wasm32-unknown-unknown
+```
+
+Exit code 0 on success, 2 if the seed cannot be routed (reason on stderr), 1 on bad arguments.
+Optional `--view CX,CY,WIDTH` renders a close-up. Only 3 and 4 roads are tuned so far.
+
+How it works: roads are placed around a square page; roughly opposite roads are paired into
+through freeways (two one-way carriageways, exact arcs and lines). The remaining movements are
+then added one ramp at a time, cheapest first. A ramp leaves an existing road that carries only
+traffic from the same origin and joins an existing road that carries only traffic to the same
+destination, so every trip is all diverges then all merges (no weaving). Each ramp is the cheapest
+Dubins path (minimum radius 170 ft) between sampled states on those roads that clears every
+geometric rule (30 ft clearance, crossings at 35 degrees or more).
+
 ## Run it
 
 ```sh

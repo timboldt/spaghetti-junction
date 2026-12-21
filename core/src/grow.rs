@@ -22,7 +22,7 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { clear: 30.0, min_angle_deg: 30.0, share: 300.0, salt: 0, noise: 0.0, max_evals: 2000 }
+        Params { clear: 30.0, min_angle_deg: 35.0, share: 300.0, salt: 0, noise: 0.0, max_evals: 2000 }
     }
 }
 
@@ -393,7 +393,6 @@ fn search(net: &Net, grid: &Grid, m: (usize, usize), prm: &Params) -> Option<Pla
             }
         }
     }
-    let t_gen = std::time::Instant::now();
     cands.sort_by(|x, y| x.cost.partial_cmp(&y.cost).unwrap().then(x.a.cmp(&y.a)).then(x.b.cmp(&y.b)));
     let mut best: Option<Plan> = None;
     let mut evals = 0;
@@ -414,9 +413,6 @@ fn search(net: &Net, grid: &Grid, m: (usize, usize), prm: &Params) -> Option<Pla
                 best = Some(Plan { cost, path, start: *a, end: *b, s_side, e_side });
             }
         }
-    }
-    if std::env::var("JDEBUG").is_ok() {
-        eprintln!("search {:?}: starts {} ends {} cands {} evals {} sort+eval {:?} found {}", m, starts.len(), ends.len(), cands.len(), evals, t_gen.elapsed(), best.is_some());
     }
     best
 }

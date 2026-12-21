@@ -35,6 +35,7 @@ fn smooth(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[allow(clippy::needless_range_loop)]
 fn profile(e: &NEdge) -> Profile {
     let pts = resample(&e.pts, 5.0);
     let cum = cum_len(&pts);

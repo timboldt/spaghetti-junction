@@ -173,9 +173,9 @@ pub fn pose_at(pts: &[P], cum: &[f64], s: f64) -> Pose {
 /// Sub-polyline between arc lengths s0 < s1 (with interpolated end points).
 pub fn sub_poly(pts: &[P], cum: &[f64], s0: f64, s1: f64) -> Vec<P> {
     let mut out = vec![pose_at(pts, cum, s0).pos];
-    for i in 0..pts.len() {
-        if cum[i] > s0 + 1e-6 && cum[i] < s1 - 1e-6 {
-            out.push(pts[i]);
+    for (q, &c) in pts.iter().zip(cum) {
+        if c > s0 + 1e-6 && c < s1 - 1e-6 {
+            out.push(*q);
         }
     }
     out.push(pose_at(pts, cum, s1).pos);

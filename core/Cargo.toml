@@ -1,0 +1,9 @@
+[package]
+name = "spaghetti-core"
+version = "0.1.0"
+edition = "2021"
+description = "Interchange generator core: topology, validator, growth, geometry, SVG/JSON output"
+
+[lib]
+name = "spaghetti_core"
+path = "src/lib.rs"

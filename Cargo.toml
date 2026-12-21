@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/cli", "crates/web"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 3
+
+# Tests exercise the real ramp search, which is far too slow unoptimised.
+[profile.test]
+opt-level = 2

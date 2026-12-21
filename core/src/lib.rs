@@ -28,7 +28,7 @@ pub struct Failure {
 
 /// Generate the interchange for `roads` roads and `seed`, validate it, and render it.
 pub fn generate(roads: usize, seed: u64) -> Result<Generated, Failure> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(50);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     let base = layout::initial_network(roads, seed);
     let mut order = grow::pending_movements(&base);
     if let Ok(o) = std::env::var("SJ_ORDER") {

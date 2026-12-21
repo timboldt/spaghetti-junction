@@ -109,6 +109,10 @@ pub fn initial_network(n: usize, seed: u64) -> Network {
         })] {
             let s = net.add_node(NKind::Source(from), pts[0]);
             let t = net.add_node(NKind::Sink(to), *pts.last().unwrap());
+            let c = p(size / 2.0, size / 2.0);
+            let cum = cum_len(&pts);
+            let ic = (0..pts.len()).min_by(|&i, &j| pts[i].dist(c).partial_cmp(&pts[j].dist(c)).unwrap()).unwrap();
+            let s_center = Some(cum[ic]);
             net.add_edge(NEdge {
                 from: s,
                 to: t,
@@ -122,6 +126,8 @@ pub fn initial_network(n: usize, seed: u64) -> Network {
                 alive: true,
                 taper_start: None,
                 taper_end: None,
+                s0: 0.0,
+                s_center,
             });
         }
     }
@@ -152,6 +158,8 @@ pub fn initial_network(n: usize, seed: u64) -> Network {
                 alive: true,
                 taper_start: None,
                 taper_end: None,
+                s0: 0.0,
+                s_center: None,
             });
         }
     }

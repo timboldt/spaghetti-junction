@@ -56,6 +56,10 @@ pub struct NEdge {
     pub alive: bool,
     pub taper_start: Option<Taper>,
     pub taper_end: Option<Taper>,
+    /// Through carriageways: arc length of this piece's start along the whole carriageway,
+    /// and of the carriageway's point nearest the page center.
+    pub s0: f64,
+    pub s_center: Option<f64>,
 }
 
 impl NEdge {
@@ -134,6 +138,7 @@ impl Network {
             pts: down_pts,
             branch_from: false,
             taper_start: None,
+            s0: old.s0 + s,
             ..old.clone()
         };
         {

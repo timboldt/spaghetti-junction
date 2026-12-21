@@ -41,11 +41,17 @@ const W_DK: f64 = 15000.0;
 /// Cost per radian of turning, so a ramp never turns more than it has to.
 const W_TURN: f64 = 220.0;
 const NODE_GAP: f64 = 220.0;
+/// On through carriageways exits belong before the center and entrances after it, so
+/// one ramp's merge does not cut off the room every later exit needs (and vice versa).
+const W_CENTER: f64 = 1.5;
+const CENTER_SLACK: f64 = 250.0;
 const END_GAP: f64 = 500.0;
 const CAND_STEP: f64 = 50.0;
-const MAX_EXPANSIONS: usize = 60000;
-const SHOTS_PER_EXPANSION: usize = 3;
+const MAX_EXPANSIONS: usize = 40000;
+const SHOTS_PER_EXPANSION: usize = 2;
 const H_WEIGHT: f64 = 1.8;
+/// Stop once no open state can beat the best ramp by this weighted estimate.
+const H_STOP: f64 = 1.3;
 
 #[derive(Clone, Debug)]
 struct Dep {
@@ -132,7 +138,7 @@ impl World {
 
     /// Cost of driving along `pts` (first point is the start, already paid for), or None
     /// if it collides. `exempt` lists (edge, node position) pairs the ramp may hug.
-    fn eval(&self, pts: &[P], exempt: &[(usize, P, bool)]) -> Option<f64> {
+    fn eval(&self, pts: &[P], exempt: &[(usize, P, bool)], budget: f64) -> Option<f64> {
         let extra: Vec<P> = exempt.iter().filter(|x| !x.2).map(|x| x.1).collect();
         let mut cost = 0.0;
         let lo = MARGIN;
@@ -193,6 +199,9 @@ impl World {
                 }
             }
             cost += len * if bonus { 0.8 } else { 1.0 };
+            if cost > budget {
+                return None;
+            }
         }
         Some(cost)
     }
@@ -267,8 +276,9 @@ fn departures(net: &Network, world: &World, i: usize, ramp_w: f64) -> Vec<Dep> {
                 }
                 let th = pose_at(&ed.pts, &cum, s + DEP_TAPER).th;
                 let start = Pose { pos: *prefix.last().unwrap(), th };
-                let Some(c) = world.eval(&prefix, &[(e, node_pos, false)]) else { continue };
-                let cost0 = c + if side == Side::L { LEFT_PENALTY } else { 0.0 };
+                let Some(c) = world.eval(&prefix, &[(e, node_pos, false)], f64::INFINITY) else { continue };
+                let late = ed.s_center.map_or(0.0, |sc| (ed.s0 + s - sc + CENTER_SLACK).max(0.0));
+                let cost0 = c + late * W_CENTER + if side == Side::L { LEFT_PENALTY } else { 0.0 };
                 deps.push(Dep { edge: e, s, side, free: false, node_pos, prefix, start, cost0, gap: o - ed.width() / 2.0 });
             }
             s += CAND_STEP;
@@ -302,8 +312,9 @@ fn arrivals(net: &Network, world: &World, j: usize, ramp_w: f64) -> Vec<Arr> {
                 }
                 let th = pose_at(&ed.pts, &cum, t - ARR_TAPER).th;
                 let goal = Pose { pos: suffix[0], th };
-                let Some(c) = world.eval(&suffix, &[(f, node_pos, false)]) else { continue };
-                let cost0 = c + if side == Side::L { LEFT_PENALTY } else { 0.0 };
+                let Some(c) = world.eval(&suffix, &[(f, node_pos, false)], f64::INFINITY) else { continue };
+                let early = ed.s_center.map_or(0.0, |sc| (sc - (ed.s0 + t) + CENTER_SLACK).max(0.0));
+                let cost0 = c + early * W_CENTER + if side == Side::L { LEFT_PENALTY } else { 0.0 };
                 arrs.push(Arr { edge: f, t, side, free: false, node_pos, suffix, goal, cost0, gap: o - ed.width() / 2.0 });
             }
             t += CAND_STEP;
@@ -398,10 +409,11 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
         return None;
     }
 
-    let h = |q: P| -> f64 {
+    // Lower-bound-ish cost to go: discounted distance plus the turning still required.
+    let h = |q: Pose| -> f64 {
         let mut best = f64::INFINITY;
         for a in &arrs {
-            best = best.min(a.goal.pos.dist(q) * 0.8 + a.cost0);
+            best = best.min(a.goal.pos.dist(q.pos) * 0.8 + a.cost0 + W_TURN * wrap(a.goal.th - q.th).abs());
         }
         best
     };
@@ -416,7 +428,7 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
             continue;
         }
         best_g.insert(kk, n.g);
-        open.push(Open { f: n.g + H_WEIGHT * h(n.pose.pos), n: nodes.len() as u32 });
+        open.push(Open { f: n.g + H_WEIGHT * h(n.pose), n: nodes.len() as u32 });
         nodes.push(n);
     }
 
@@ -431,7 +443,7 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
             continue;
         }
         let best_cost = found.as_ref().map_or(f64::INFINITY, |f| f.cost);
-        if node.g + h(node.pose.pos) >= best_cost {
+        if node.g + H_STOP * h(node.pose) >= best_cost {
             break;
         }
         expansions += 1;
@@ -484,7 +496,8 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
             pts.clear();
             pts.push(node.pose.pos);
             w.sample(node.pose, SAMPLE, &mut pts);
-            let Some(ec) = world.eval(&pts, &[(dep.edge, dep.node_pos, dep.free), (arr.edge, arr.node_pos, arr.free)]) else { continue };
+            let budget = best_cost - (c - w.length());
+            let Some(ec) = world.eval(&pts, &[(dep.edge, dep.node_pos, dep.free), (arr.edge, arr.node_pos, arr.free)], budget) else { continue };
             // eval counts length (with discounts) and crossings; swap out the plain length.
             let c = c + ec - w.length();
             if c < best_cost {
@@ -497,14 +510,14 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
             pts.clear();
             pts.push(node.pose.pos);
             let pose = sample_arc(node.pose, k, STEP, SAMPLE, &mut pts);
-            let Some(ec) = world.eval(&pts, &[(dep.edge, dep.node_pos, dep.free)]) else { continue };
+            let Some(ec) = world.eval(&pts, &[(dep.edge, dep.node_pos, dep.free)], f64::INFINITY) else { continue };
             let g = node.g + ec + curv_cost(k, STEP) + W_DK * (k - node.k).abs();
             let kk = key(pose);
             if best_g.get(&kk).is_some_and(|&bg| bg <= g) {
                 continue;
             }
             best_g.insert(kk, g);
-            open.push(Open { f: g + H_WEIGHT * h(pose.pos), n: nodes.len() as u32 });
+            open.push(Open { f: g + H_WEIGHT * h(pose), n: nodes.len() as u32 });
             nodes.push(ANode { pose, k, g, parent: ni, dep: node.dep });
         }
     }
@@ -569,6 +582,8 @@ fn apply(net: &mut Network, m: (usize, usize), ramp: Ramp) {
         alive: true,
         taper_start: None,
         taper_end: None,
+        s0: 0.0,
+        s_center: None,
     };
     if dep.free {
         let stub = &mut net.edges[dep.edge];
@@ -639,26 +654,160 @@ pub fn pending_movements(net: &Network) -> Vec<(usize, usize)> {
     v.into_iter().map(|(_, m)| m).collect()
 }
 
+/// Edges on movement m's path, in travel order.
+fn path_of(net: &Network, m: (usize, usize)) -> Option<Vec<usize>> {
+    let mut n = net.nodes.iter().position(|x| x.kind == NKind::Source(m.0))?;
+    let mut path = Vec::new();
+    loop {
+        let e = net.out_edges(n).into_iter().find(|&e| net.edges[e].movs.contains(&m))?;
+        path.push(e);
+        n = net.edges[e].to;
+        if net.nodes[n].kind == NKind::Sink(m.1) {
+            return Some(path);
+        }
+        if path.len() > net.edges.len() {
+            return None;
+        }
+    }
+}
+
+/// Edges carrying only movement m (the pavement that tearing m out would remove).
+fn exclusive_edges(net: &Network, m: (usize, usize)) -> Vec<usize> {
+    path_of(net, m).unwrap_or_default().into_iter().filter(|&e| net.edges[e].movs == [m]).collect()
+}
+
+/// Tear out movement m: drop it from its path, delete pavement nobody uses any more and
+/// heal the diverges and merges that are left with one way in and one way out.
+/// Refuses (returns false) for through traffic and for the first ramp of a stub road.
+pub fn remove_movement(net: &mut Network, m: (usize, usize)) -> bool {
+    let Some(path) = path_of(net, m) else { return false };
+    for &e in &path {
+        let ed = &net.edges[e];
+        if ed.movs == [m] && (ed.kind != EdgeKind::Ramp || matches!(net.nodes[ed.from].kind, NKind::Source(_)) || matches!(net.nodes[ed.to].kind, NKind::Sink(_))) {
+            return false;
+        }
+        // Healing only works when the removed pavement is the branch: the survivor must be
+        // the continuing carriageway, which lines up end to end with the edge before it.
+        if ed.movs == [m]
+            && ((matches!(net.nodes[ed.from].kind, NKind::Diverge(_)) && !ed.branch_from)
+                || (matches!(net.nodes[ed.to].kind, NKind::Merge(_)) && !ed.branch_to))
+        {
+            return false;
+        }
+    }
+    let mut touched = Vec::new();
+    for &e in &path {
+        let ed = &mut net.edges[e];
+        ed.movs.retain(|&x| x != m);
+        if ed.movs.is_empty() {
+            ed.alive = false;
+            touched.push(ed.from);
+            touched.push(ed.to);
+        }
+    }
+    for n in touched {
+        if !matches!(net.nodes[n].kind, NKind::Diverge(_) | NKind::Merge(_)) {
+            continue;
+        }
+        let ins = net.in_edges(n);
+        let outs = net.out_edges(n);
+        if ins.len() == 1 && outs.len() == 1 {
+            let (a, b) = (ins[0], outs[0]);
+            let bed = net.edges[b].clone();
+            let aed = &mut net.edges[a];
+            aed.pts.extend_from_slice(&bed.pts[1..]);
+            aed.to = bed.to;
+            aed.branch_to = bed.branch_to;
+            aed.taper_end = bed.taper_end;
+            net.edges[b].alive = false;
+        }
+    }
+    true
+}
+
 pub struct GrowResult {
     pub net: Network,
     pub failed: Option<(usize, usize)>,
     pub log: Vec<String>,
 }
 
-/// Route every pending movement in `order`. Stops at the first movement with no route.
+fn try_route(net: &mut Network, m: (usize, usize), deadline: Instant, log: &mut Vec<String>) -> bool {
+    let t0 = Instant::now();
+    match search(net, m.0, m.1, deadline) {
+        Some(r) => {
+            log.push(format!("{}->{} cost {:.0} in {:.2}s", m.0, m.1, r.cost, t0.elapsed().as_secs_f64()));
+            apply(net, m, r);
+            true
+        }
+        None => {
+            log.push(format!("{}->{} no route ({:.2}s)", m.0, m.1, t0.elapsed().as_secs_f64()));
+            false
+        }
+    }
+}
+
+/// Routed movements whose own pavement lies closest to where `m` would like to go.
+fn blockers(net: &Network, base: &Network, m: (usize, usize), routed: &[(usize, usize)], deadline: Instant) -> Vec<(usize, usize)> {
+    let Some(ideal) = search(base, m.0, m.1, deadline) else { return Vec::new() };
+    let pts = resample(&ideal.pts, 20.0);
+    let mut scored = Vec::new();
+    for &v in routed {
+        let mut score = 0usize;
+        for e in exclusive_edges(net, v) {
+            let ed = &net.edges[e];
+            let ep = resample(&ed.pts, 20.0);
+            for q in &pts {
+                if ep.iter().any(|r| r.dist(*q) < 70.0) {
+                    score += 1;
+                }
+            }
+            for n in [ed.from, ed.to] {
+                let at = net.nodes[n].pos;
+                if pts.iter().any(|q| q.dist(at) < 250.0) {
+                    score += 5;
+                }
+            }
+        }
+        if score > 0 {
+            scored.push((std::cmp::Reverse(score), v));
+        }
+    }
+    scored.sort();
+    scored.into_iter().map(|(_, v)| v).collect()
+}
+
+const MAX_RIPUPS: usize = 6;
+
+/// Route every pending movement in `order`. When one finds no route, tear out a ramp that
+/// blocks it, route it, and route the torn-out ramp again.
 pub fn grow(mut net: Network, order: &[(usize, usize)], deadline: Instant) -> GrowResult {
+    let base = net.clone();
     let mut log = Vec::new();
+    let mut routed: Vec<(usize, usize)> = Vec::new();
     for &m in order {
-        let t0 = Instant::now();
-        match search(&net, m.0, m.1, deadline) {
-            Some(r) => {
-                log.push(format!("{}->{} cost {:.0} in {:.2}s", m.0, m.1, r.cost, t0.elapsed().as_secs_f64()));
-                apply(&mut net, m, r);
+        if try_route(&mut net, m, deadline, &mut log) {
+            routed.push(m);
+            continue;
+        }
+        let mut fixed = false;
+        for v in blockers(&net, &base, m, &routed, deadline).into_iter().take(MAX_RIPUPS) {
+            if Instant::now() > deadline {
+                break;
             }
-            None => {
-                log.push(format!("{}->{} no route", m.0, m.1));
-                return GrowResult { net, failed: Some(m), log };
+            let mut trial = net.clone();
+            if !remove_movement(&mut trial, v) {
+                continue;
             }
+            log.push(format!("  tear out {}->{} for {}->{}", v.0, v.1, m.0, m.1));
+            if try_route(&mut trial, m, deadline, &mut log) && try_route(&mut trial, v, deadline, &mut log) {
+                net = trial;
+                routed.push(m);
+                fixed = true;
+                break;
+            }
+        }
+        if !fixed {
+            return GrowResult { net, failed: Some(m), log };
         }
     }
     GrowResult { net, failed: None, log }

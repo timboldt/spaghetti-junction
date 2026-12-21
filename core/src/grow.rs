@@ -51,6 +51,8 @@ const CENTER_SLACK: f64 = 250.0;
 const END_GAP: f64 = 500.0;
 const CAND_STEP: f64 = 50.0;
 const MAX_EXPANSIONS: usize = 40000;
+const FIRST_FIND_LIMIT: usize = 20000;
+const STALL_LIMIT: usize = MAX_EXPANSIONS;
 const SHOTS_PER_EXPANSION: usize = 2;
 const H_WEIGHT: f64 = 1.8;
 /// Stop once no open state can beat the best ramp by this weighted estimate.
@@ -498,6 +500,7 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
 
     let mut found: Option<Found> = None;
     let mut expansions = 0;
+    let mut last_improvement = 0;
     let mut pts = Vec::with_capacity(256);
     let mut goal_order: Vec<(f64, usize)> = Vec::with_capacity(arrs.len());
     let mut shots: Vec<(f64, usize, Dubins)> = Vec::new();
@@ -513,6 +516,12 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
         expansions += 1;
         if expansions > MAX_EXPANSIONS || (expansions % 256 == 0 && Instant::now() > deadline) {
             break;
+        }
+        // Give up early when nothing turns up, and stop polishing when nothing improves.
+        match found {
+            None if expansions > FIRST_FIND_LIMIT => break,
+            Some(_) if expansions - last_improvement > STALL_LIMIT => break,
+            _ => {}
         }
         let dep = &deps[node.dep as usize];
 
@@ -581,6 +590,7 @@ fn search(net: &Network, i: usize, j: usize, deadline: Instant) -> Option<Ramp> 
                     continue;
                 }
                 found = Some(Found { cost: c, node: ni, arr: ai, shot: w });
+                last_improvement = expansions;
             }
         }
 

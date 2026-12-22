@@ -25,7 +25,11 @@ pub struct Plan {
 }
 
 pub fn plan(n: usize, seed: u64) -> Plan {
-    let page = if n < 4 { 3200.0 } else { std::env::var("PG").map_or(3700.0 + 550.0 * (n - 4) as f64, |v| v.parse().unwrap()) };
+    let page = match n {
+        ..=3 => 3200.0,
+        4..=8 => 3700.0 + 740.0 * (n - 4) as f64,
+        _ => 6660.0 + 960.0 * (n - 8) as f64,
+    };
     let mut rng = Rng::new(seed, 1);
     let mut best: Option<(f64, Vec<f64>, Vec<(usize, usize)>)> = None;
     // Redraw the bearings until the freeways are gentle and nobody is squeezed in.

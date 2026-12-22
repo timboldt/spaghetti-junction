@@ -19,13 +19,16 @@ fn effort(roads: usize) -> (u64, u64) {
         3 => (3_000_000, 500_000),
         4 => (5_000_000, 1_500_000),
         5..=8 => (16_000_000, 4_000_000),
-        _ => (40_000_000, 5_000_000),
+        _ => (30_000_000, 6_000_000),
     }
 }
-/// Rounds of improvement after the first ...
-const ROUNDS: usize = 6;
-/// ... and extra ones allowed if nothing is finished by then.
-const LATE: usize = 6;
+/// Most rounds after the first ...
+const ROUNDS: usize = 10;
+/// ... of which this many, at most, once there is a finished picture to improve.
+const POLISH: usize = 6;
+/// A safety net for very slow machines only: settle for what is finished after this long.
+/// Reaching it is the one way that the output can depend on the machine.
+const PATIENCE: f64 = 42.0;
 
 type Trip = (usize, usize);
 
@@ -309,44 +312,66 @@ impl Growth<'_> {
 
 /// Best of all growths, or the connections that couldn't be made.
 pub fn grow(n: usize, seed: u64) -> Result<Network, String> {
-    grow_with(n, seed, run_parallel).map(|b| b.1)
+    grow_with(n, seed, run_parallel, PATIENCE).map(|b| b.1)
 }
 
-/// The same result as `grow` on a single thread, with its cost.
+/// The same as `grow` on a single thread and with no time limit, with the cost.
 pub fn grow_serial(n: usize, seed: u64) -> Result<(f64, Network), String> {
-    grow_with(n, seed, run_serial)
+    grow_with(n, seed, run_serial, f64::INFINITY)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Clock(std::time::Instant);
+#[cfg(not(target_arch = "wasm32"))]
+impl Clock {
+    fn start() -> Self {
+        Clock(std::time::Instant::now())
+    }
+    fn elapsed(&self) -> f64 {
+        self.0.elapsed().as_secs_f64()
+    }
+}
+
+/// Browsers have no such limit.
+#[cfg(target_arch = "wasm32")]
+struct Clock;
+#[cfg(target_arch = "wasm32")]
+impl Clock {
+    fn start() -> Self {
+        Clock
+    }
+    fn elapsed(&self) -> f64 {
+        0.0
+    }
 }
 
 type Runner = fn(&mut [Growth], u64);
 
-fn grow_with(n: usize, seed: u64, run: Runner) -> Result<(f64, Network), String> {
+fn grow_with(n: usize, seed: u64, run: Runner, patience: f64) -> Result<(f64, Network), String> {
     let plan = plan(n, seed);
     let mut team: Vec<Growth> = (0..TEAM).map(|k| Growth::new(&plan, seed, k)).collect();
     let (first, more) = effort(n);
+    let clock = Clock::start();
     run(&mut team, first);
-    let mut late = 0;
-    let mut round = 0;
-    while round < ROUNDS {
+    let mut polished = 0;
+    for round in 1..=ROUNDS {
         let done = team.iter().filter(|g| g.score.0.is_finite()).count();
-        if done == 0 {
-            late += 1;
-            if late > LATE {
+        if done > 0 {
+            if polished == POLISH || clock.elapsed() > patience {
                 break;
             }
-        } else {
-            round += 1;
+            polished += 1;
             // The leaders carry on, and take the places of those that fell behind.
             team.sort_by(|a, b| a.score.0.total_cmp(&b.score.0));
-            let keep = done.min(if round == ROUNDS { 2 } else { TEAM as usize / 2 });
+            let keep = done.min(if polished > POLISH / 2 { 2 } else { TEAM as usize / 2 });
             for i in keep..team.len() {
                 team[i] = team[i % keep].clone();
                 team[i].rng = Rng::new(seed, 1000 * round as u64 + i as u64);
             }
         }
         run(&mut team, more);
-        if std::env::var("DBG").is_ok() { eprintln!("  {:.0?} {:?}", team.iter().map(|g| g.failed.iter().sum::<usize>()).collect::<Vec<_>>(), team.iter().map(|g| (g.todo.len(), g.tears, g.torn.iter().sum::<f64>() as i64)).collect::<Vec<_>>()); }
     }
-    if std::env::var("DBG").is_ok() { eprintln!("late {late} seed {seed} tried {} kept {} {:?}", team[0].tried, team[0].kept, team.iter().map(|g| g.score.0 as i64).collect::<Vec<_>>()); }
+    if std::env::var("DBG").is_ok() { eprintln!("late {polished} seed {seed} tried {} kept {} {:?}", team[0].tried, team[0].kept, team.iter().map(|g| g.score.0 as i64).collect::<Vec<_>>()); }
     let mut stuck: Vec<Trip> = team.iter().flat_map(|g| g.stuck.iter().chain(g.todo.last()).copied()).collect();
     let best = team.into_iter().min_by(|a, b| a.score.0.total_cmp(&b.score.0)).expect("a growth");
     if best.score.0.is_finite() {

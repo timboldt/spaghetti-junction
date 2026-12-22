@@ -105,7 +105,7 @@ fn aux(st: &Strand, s: f64, side: f64) -> f64 {
             continue;
         }
         let full = (a <= 0.0 && !e.merge) || (b >= st.curve.len && e.merge);
-        let t = if e.merge { b - s } else { s - a } / (st.taper() * 0.6);
+        let t = if e.merge { b - s } else { s - a } / st.taper().min(160.0);
         let t = if full { 1.0 } else { t.min(1.0) };
         w = w.max(t * t * (3.0 - 2.0 * t));
     }

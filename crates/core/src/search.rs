@@ -8,6 +8,7 @@
 use crate::curve::{line_angle, smooth, wrap, Curve, Pose, DS};
 use crate::graph::Side;
 use crate::network::*;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::f64::consts::{PI, TAU};
@@ -25,7 +26,13 @@ pub struct Taste {
     pub loopiness: f64,
     /// Fixed cost of a loop, so loops stay the exception.
     pub loop_ramp: f64,
+    /// Extra cost of a bridge for each other bridge close by, relative to `crossing`.
+    pub knot: f64,
+    /// Cost per foot of the trip on roads that already exist.
+    pub drive: f64,
 }
+
+pub const KNOT: f64 = 130.0;
 
 const RADII: [f64; 6] = [215.0, 280.0, 380.0, 540.0, 800.0, 1300.0];
 const TIGHTEST: f64 = 215.0;
@@ -87,12 +94,32 @@ struct Field<'a> {
     taste: &'a Taste,
     cols: usize,
     cells: Vec<Vec<Sample>>,
+    /// What it costs to tear out each strand, if that is allowed at all.
+    rip: Option<Vec<f64>>,
+    /// `above[a][b]`: strand a is attached to b, perhaps through others. Includes a itself.
+    above: Vec<Vec<bool>>,
+    /// Strands in the way, noted while `noting` is set.
+    hits: RefCell<Vec<usize>>,
+    noting: Cell<bool>,
+    probes: Cell<u64>,
 }
 
 impl<'a> Field<'a> {
-    fn new(net: &'a Network, taste: &'a Taste, from: usize, to: usize) -> Self {
+    fn new(net: &'a Network, taste: &'a Taste, from: usize, to: usize, rip: Option<Vec<f64>>) -> Self {
         let cols = (net.plan.page / CELL).ceil() as usize + 2;
-        let mut f = Field { net, taste, cols, cells: vec![Vec::new(); cols * cols] };
+        let mut f = Field { net, taste, cols, cells: vec![Vec::new(); cols * cols], rip, above: Vec::new(), hits: RefCell::default(), noting: Cell::new(false), probes: Cell::new(0) };
+        if f.rip.is_some() {
+            for i in 0..net.strands.len() {
+                let mut row = vec![false; net.strands.len()];
+                for p in net.parents(i) {
+                    for (r, a) in row.iter_mut().zip(&f.above[p]) {
+                        *r |= a;
+                    }
+                }
+                row[i] = true;
+                f.above.push(row);
+            }
+        }
         for (i, st) in net.strands.iter().enumerate() {
             let zones: Vec<(f64, f64)> = (0..st.events.len())
                 .map(|e| {
@@ -134,20 +161,33 @@ impl<'a> Field<'a> {
         f
     }
 
+    /// The price of tearing out `strand`, which is in the way of a ramp tied to `a` and `b`.
+    fn tear(&self, strand: usize, a: Tie, b: Tie) -> Option<f64> {
+        let rip = self.rip.as_ref()?;
+        if strand >= rip.len() || self.net.strands[strand].lanes > 1 {
+            return None;
+        }
+        for t in [a, b] {
+            if t.strand < rip.len() && self.above[t.strand][strand] {
+                return None;
+            }
+        }
+        if self.noting.get() && !self.hits.borrow().contains(&strand) {
+            self.hits.borrow_mut().push(strand);
+        }
+        Some(rip[strand])
+    }
+
+    /// The price of a bridge at `p`: more on a slant, and more where others are close by.
+    fn bridge(&self, p: Pose, angle: f64) -> f64 {
+        let near = self.net.crossings.iter().filter(|c| (c.x - p.x).abs() < KNOT && (c.y - p.y).abs() < KNOT).count();
+        self.taste.crossing * (1.0 + 2.0 * angle.cos().powi(2) + self.taste.knot * near.min(8) as f64)
+    }
+
     /// Does another road cross `strand` close to station `s`?
-    fn crossed_near(&self, strand: usize, s: f64) -> bool {
-        let c = &self.net.strands[strand].curve;
-        let p = c.span((s - NODE_CLEAR).max(0.0), (s + NODE_CLEAR).min(c.len), PROBE);
-        p.windows(2).any(|w| {
-            let (cx, cy) = self.cell(w[0]);
-            (cy.saturating_sub(1)..(cy + 2).min(self.cols)).any(|y| {
-                (cx.saturating_sub(1)..(cx + 2).min(self.cols)).any(|x| {
-                    self.cells[y * self.cols + x]
-                        .iter()
-                        .any(|q| q.strand != strand && segments_cross(w[0], w[1], q.p, q.next))
-                })
-            })
-        })
+    fn crossed_near(&self, strand: usize, s: f64) -> Vec<usize> {
+        let near = |c: &&Crossing| c.upper == strand && (c.s_upper - s).abs() < NODE_CLEAR || c.lower == strand && (c.s_lower - s).abs() < NODE_CLEAR;
+        self.net.crossings.iter().filter(near).map(|c| if c.upper == strand { c.lower } else { c.upper }).collect()
     }
 
     fn cell(&self, p: Pose) -> (usize, usize) {
@@ -164,6 +204,7 @@ impl<'a> Field<'a> {
     /// allowed. `gone` and `left` are distances from the ramp's start and to its end.
     #[allow(clippy::too_many_arguments)]
     fn probe(&self, a: Pose, b: Pose, gone: f64, left: f64, start: Tie, end: Tie, lim: Limits) -> Option<f64> {
+        self.probes.set(self.probes.get() + 1);
         let page = self.net.plan.page;
         let inside = |v: f64| v > BORDER && v < page - BORDER;
         let stub = (start.strand == NO_STRAND && gone < 600.0) || (end.strand == NO_STRAND && left < 600.0);
@@ -197,15 +238,17 @@ impl<'a> Field<'a> {
                     let need = RAMP_PAVED + q.half + lim.gap + if q.busy { 6.0 } else { 0.0 };
                     if angle < lim.angle {
                         if d < need {
-                            return None;
+                            cost += 0.12 * self.tear(q.strand, start, end)?;
+                            continue;
                         }
                         nearest = nearest.min(d - need);
                     }
                     if d < 32.0 && segments_cross(a, b, q.p, q.next) {
                         if angle < lim.angle || q.node || gone.min(left) < NODE_CLEAR {
-                            return None;
+                            cost += self.tear(q.strand, start, end)?;
+                            continue;
                         }
-                        cost += self.taste.crossing * (1.0 + 2.0 * angle.cos().powi(2));
+                        cost += self.bridge(b, angle);
                         if q.busy {
                             cost += 500.0;
                         }
@@ -256,6 +299,10 @@ struct Port {
     /// In travel order.
     fixed: Vec<Pose>,
     cost: f64,
+    /// Driving between here and the page edge on roads that already exist.
+    drive: f64,
+    /// Strands that must go to make room.
+    rips: Vec<usize>,
 }
 
 impl Port {
@@ -273,7 +320,7 @@ fn ports(f: &Field, road: usize, merge: bool) -> Vec<Port> {
         let from = if merge { net.exit(road).drive(0.0, -STUB) } else { net.entry(road) };
         let fixed: Vec<Pose> = (0..=(STUB / DS) as usize).map(|i| from.drive(0.0, i as f64 * DS)).collect();
         let pose = if merge { fixed[0] } else { fixed[fixed.len() - 1] };
-        return vec![Port { end: End::Road(road), tie: free, pose, k: 0.0, fixed, cost: 0.0 }];
+        return vec![Port { end: End::Road(road), tie: free, pose, k: 0.0, fixed, cost: 0.0, drive: 0.0, rips: vec![] }];
     }
     let mut out = Vec::new();
     for (i, st) in net.strands.iter().enumerate() {
@@ -283,7 +330,13 @@ fn ports(f: &Field, road: usize, merge: bool) -> Vec<Port> {
         let len = st.curve.len;
         let trunk = st.lanes > 1;
         // Splits must stay upstream of every merge, and the other way round.
-        let (mut lo, mut hi) = if merge { (st.last_diverge(), len) } else { (0.0, st.first_merge()) };
+        let (mut lo, mut hi) = if f.rip.is_some() {
+            (0.0, len)
+        } else if merge {
+            (st.last_diverge(), len)
+        } else {
+            (0.0, st.first_merge())
+        };
         lo = lo.max(if matches!(st.start, End::Road(_)) { 420.0 } else { 300.0 });
         hi = hi.min(len - if matches!(st.end, End::Road(_)) { 420.0 } else { 300.0 });
         let clear = if trunk { 500.0 } else { 400.0 };
@@ -291,7 +344,9 @@ fn ports(f: &Field, road: usize, merge: bool) -> Vec<Port> {
         while s <= hi {
             let here = s;
             s += 50.0;
-            if st.events.iter().any(|e| (e.s - here).abs() < clear) {
+            let wrong = |e: &&Event| (e.s - here).abs() < clear || e.merge != merge && (e.s < here) == e.merge;
+            let rips: Vec<usize> = st.events.iter().filter(wrong).map(|e| e.child).collect();
+            if !rips.is_empty() && f.rip.is_none() {
                 continue;
             }
             // Clear of the pieces where this strand itself peels off or joins.
@@ -303,7 +358,7 @@ fn ports(f: &Field, road: usize, merge: bool) -> Vec<Port> {
                 continue;
             }
             for side in [Side::R, Side::L] {
-                if let Some(p) = port(f, i, here, side, merge) {
+                if let Some(p) = port(f, i, here, side, merge, &rips) {
                     out.push(p);
                 }
             }
@@ -312,11 +367,12 @@ fn ports(f: &Field, road: usize, merge: bool) -> Vec<Port> {
     out
 }
 
-fn port(f: &Field, strand: usize, s: f64, side: Side, merge: bool) -> Option<Port> {
+fn port(f: &Field, strand: usize, s: f64, side: Side, merge: bool, rips: &[usize]) -> Option<Port> {
     let st = &f.net.strands[strand];
-    if f.crossed_near(strand, s) {
-        return None;
-    }
+    let mut rips = rips.to_vec();
+    rips.extend(f.crossed_near(strand, s));
+    rips.sort();
+    rips.dedup();
     let (o, sg) = (st.branch_offset(), side.sign());
     let n = (PEEL / DS) as usize;
     let fixed: Vec<Pose> = (0..=n)
@@ -336,7 +392,11 @@ fn port(f: &Field, strand: usize, s: f64, side: Side, merge: bool) -> Option<Por
     let lane: Vec<Pose> = st.curve.span(a.max(0.0), b.min(st.curve.len), PROBE).iter().map(|p| p.offset(sg * o)).collect();
     let coarse: Vec<Pose> = fixed.iter().step_by(3).copied().collect();
     let (gone, left, from, to) = if merge { (1e6, 0.0, none, tie) } else { (0.0, 1e6, tie, none) };
-    let mut cost = f.probe_path(&coarse, gone, left, from, to, SEARCH)?;
+    let mut cost = 0.0;
+    for &r in &rips {
+        cost += f.tear(r, from, to)?;
+    }
+    cost += f.probe_path(&coarse, gone, left, from, to, SEARCH)?;
     for w in lane.windows(2) {
         // A road may pass under the added lane, but not right at the split.
         let away = NODE_CLEAR + 1.0;
@@ -349,9 +409,11 @@ fn port(f: &Field, strand: usize, s: f64, side: Side, merge: bool) -> Option<Por
     if side == Side::L {
         cost += if st.lanes > 1 { 2500.0 } else { 60.0 };
     }
+    let drive = if merge { st.after + st.curve.len - s } else { st.before + s };
+    cost += f.taste.drive * drive;
     let end = if merge { 0 } else { n };
     let k = st.curve.curvature(s) + sg / PEEL_RADIUS;
-    Some(Port { end: End::Join { strand, s, side }, tie, pose: fixed[end], k, fixed, cost })
+    Some(Port { end: End::Join { strand, s, side }, tie, pose: fixed[end], k, fixed, cost, drive, rips })
 }
 
 struct Node {
@@ -406,13 +468,23 @@ impl Pricer<'_> {
 /// The finished ramp and what it cost.
 pub struct Found {
     pub strand: Strand,
-    pub cost: f64,
+    /// Strands it runs into, to be torn out. Empty unless that was allowed.
+    pub rips: Vec<usize>,
 }
 
-pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize) -> Option<Found> {
-    let field = Field::new(net, taste, from, to);
-    let starts = ports(&field, from, false);
-    let goals = ports(&field, to, true);
+/// The cheapest ramp found from one road to another. With `rip` (a price per strand) it may
+/// also go where other ramps are in the way. Adds the work done to `work`.
+pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize, rip: Option<Vec<f64>>, work: &mut u64) -> Option<Found> {
+    let field = Field::new(net, taste, from, to, rip);
+    let found = search(&field, from, to);
+    *work += field.probes.get();
+    found
+}
+
+fn search(field: &Field, from: usize, to: usize) -> Option<Found> {
+    let (net, taste) = (field.net, field.taste);
+    let starts = ports(field, from, false);
+    let goals = ports(field, to, true);
     let price = Pricer(taste);
     if starts.is_empty() || goals.is_empty() {
         return None;
@@ -516,7 +588,7 @@ pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize) -> Option
     }
 
     // Best first; a path that can't be smoothed within limits falls back to the next.
-    for (cost, node, shot) in best.into_iter().rev().take(6) {
+    for (_, node, shot) in best.into_iter().rev().take(6) {
         let mut ks = Vec::new();
         let mut n = node;
         while nodes[n].parent != NO_STRAND {
@@ -537,11 +609,18 @@ pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize) -> Option
                 continue;
             }
             let probe = curve.span(0.0, curve.len, 10.0);
-            if field.probe_path(&probe, 0.0, 0.0, start.tie, goal.tie, FINAL).is_none() {
+            field.hits.borrow_mut().clear();
+            field.noting.set(true);
+            let fits = field.probe_path(&probe, 0.0, 0.0, start.tie, goal.tie, FINAL).is_some();
+            // Anything torn out must not be holding up this very ramp.
+            let safe = start.rips.iter().chain(&goal.rips).all(|&r| field.tear(r, start.tie, goal.tie).is_some());
+            field.noting.set(false);
+            if !fits || !safe {
                 continue;
             }
-            let strand = Strand { curve, lanes: 1, start: start.end, end: goal.end, events: vec![], origin: from, dest: to };
-            return Some(Found { strand, cost });
+            let rips = field.hits.borrow().clone();
+            let strand = Strand { curve, lanes: 1, start: start.end, end: goal.end, events: vec![], origin: from, dest: to, before: start.drive, after: goal.drive };
+            return Some(Found { strand, rips });
         }
     }
     None

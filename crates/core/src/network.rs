@@ -3,7 +3,7 @@
 //! A strand is one continuous carriageway or ramp. Splits and merges are recorded as events
 //! along it, so adding a ramp never disturbs geometry that is already there.
 
-use crate::curve::{Curve, Pose};
+use crate::curve::{line_angle, Curve, Pose};
 use crate::graph::Side;
 use crate::place::{Plan, CARRIAGEWAY_OFFSET};
 
@@ -47,6 +47,52 @@ pub struct Strand {
     pub events: Vec<Event>,
     pub origin: usize,
     pub dest: usize,
+    /// Distance already driven from the page edge to the start of this strand ...
+    pub before: f64,
+    /// ... and still to drive from its end.
+    pub after: f64,
+}
+
+/// Two strands crossing: the later one, how far along each, and where.
+#[derive(Clone, Copy, Debug)]
+pub struct Crossing {
+    pub upper: usize,
+    pub lower: usize,
+    pub s_upper: f64,
+    pub s_lower: f64,
+    pub angle: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Every crossing of two curves, as (station on a, station on b, angle, place).
+pub fn cross(a: &Curve, b: &Curve) -> Vec<(f64, f64, f64, Pose)> {
+    const EVERY: usize = 3;
+    let pick = |c: &Curve| -> Vec<Pose> {
+        let last = c.pts.len() - 1;
+        (0..last).step_by(EVERY).chain([last]).map(|i| c.pts[i]).collect()
+    };
+    let (p, q) = (pick(a), pick(b));
+    let side = |a: Pose, b: Pose, c: Pose| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0.0;
+    let hop = EVERY as f64 * b.ds;
+    let mut out = Vec::new();
+    for i in 0..p.len() - 1 {
+        let mut j = 0;
+        while j + 1 < q.len() {
+            let d = p[i].dist(q[j]);
+            if d > 3.0 * hop {
+                j += ((d - 2.0 * hop) / hop) as usize;
+                continue;
+            }
+            let (a0, a1, b0, b1) = (p[i], p[i + 1], q[j], q[j + 1]);
+            if side(a0, a1, b0) != side(a0, a1, b1) && side(b0, b1, a0) != side(b0, b1, a1) {
+                let mid = |i: usize, c: &Curve| ((i as f64 + 0.5) * EVERY as f64 * c.ds).min(c.len);
+                out.push((mid(i, a), mid(j, b), line_angle(a0.th, b0.th), a0));
+            }
+            j += 1;
+        }
+    }
+    out
 }
 
 impl Strand {
@@ -105,15 +151,16 @@ impl Strand {
 pub struct Network {
     pub plan: Plan,
     pub strands: Vec<Strand>,
+    pub crossings: Vec<Crossing>,
 }
 
 impl Network {
     /// Through freeways only.
     pub fn new(plan: Plan) -> Network {
-        let mut strands = Vec::new();
+        let mut net = Network { plan: plan.clone(), strands: vec![], crossings: vec![] };
         for (a, b, axis) in &plan.trunks {
             for (from, to, line) in [(*a, *b, axis.clone()), (*b, *a, axis.reversed())] {
-                strands.push(Strand {
+                net.add(Strand {
                     curve: line.parallel(CARRIAGEWAY_OFFSET),
                     lanes: 2,
                     start: End::Road(from),
@@ -121,10 +168,12 @@ impl Network {
                     events: vec![],
                     origin: from,
                     dest: to,
+                    before: 0.0,
+                    after: 0.0,
                 });
             }
         }
-        Network { plan, strands }
+        net
     }
 
     /// Where road `r`'s traffic enters the page.
@@ -154,6 +203,58 @@ impl Network {
                 events.sort_by(|a, b| a.s.total_cmp(&b.s));
             }
         }
+        for (lower, other) in self.strands.iter().enumerate() {
+            for (s_upper, s_lower, angle, p) in cross(&strand.curve, &other.curve) {
+                self.crossings.push(Crossing { upper: child, lower, s_upper, s_lower, angle, x: p.x, y: p.y });
+            }
+        }
         self.strands.push(strand);
+    }
+
+    /// The strands `i` is attached to.
+    pub fn parents(&self, i: usize) -> impl Iterator<Item = usize> {
+        let st = &self.strands[i];
+        [st.start, st.end].into_iter().filter_map(|e| if let End::Join { strand, .. } = e { Some(strand) } else { None })
+    }
+
+    /// Mark everything that hangs off the marked strands. A strand always comes after the
+    /// ones it is attached to.
+    pub fn spread(&self, gone: &mut [bool]) {
+        for i in 0..self.strands.len() {
+            gone[i] = gone[i] || self.parents(i).any(|p| gone[p]);
+        }
+    }
+
+    /// Tear out strands and all that hangs off them. Returns the trips that were lost.
+    pub fn remove(&mut self, which: &[usize]) -> Vec<(usize, usize)> {
+        let mut gone = vec![false; self.strands.len()];
+        for &w in which {
+            gone[w] = true;
+        }
+        self.spread(&mut gone);
+        let mut next = 0;
+        let new: Vec<usize> = gone.iter().map(|g| if *g { usize::MAX } else { next += 1; next - 1 }).collect();
+        let mut lost = Vec::new();
+        for (i, mut st) in std::mem::take(&mut self.strands).into_iter().enumerate() {
+            if gone[i] {
+                lost.push((st.origin, st.dest));
+                continue;
+            }
+            for e in [&mut st.start, &mut st.end] {
+                if let End::Join { strand, .. } = e {
+                    *strand = new[*strand];
+                }
+            }
+            st.events.retain(|e| !gone[e.child]);
+            for e in &mut st.events {
+                e.child = new[e.child];
+            }
+            self.strands.push(st);
+        }
+        self.crossings.retain(|c| !gone[c.upper] && !gone[c.lower]);
+        for c in &mut self.crossings {
+            (c.upper, c.lower) = (new[c.upper], new[c.lower]);
+        }
+        lost
     }
 }

@@ -3,7 +3,7 @@
 //! All pavement goes down first, so splits and merges join without seams. Then each bridge
 //! is a short stretch of the upper road drawn again on top, with a shadow and railings.
 
-use crate::curve::{line_angle, Pose};
+use crate::curve::Pose;
 use crate::network::*;
 use crate::rng::Rng;
 use std::fmt::Write;
@@ -32,13 +32,6 @@ const SEAM: f64 = 18.0;
 /// Where the solid lines of a ramp and its parent part, measured from the split.
 const NOSE: f64 = 165.0;
 
-struct Crossing {
-    upper: usize,
-    lower: usize,
-    s: f64,
-    angle: f64,
-}
-
 pub fn svg(net: &Network, seed: u64, color: ColorMode) -> String {
     let page = net.plan.page;
     let mut o = format!(
@@ -61,9 +54,8 @@ pub fn svg(net: &Network, seed: u64, color: ColorMode) -> String {
         markings(net, i, a, b, &mut o);
     }
 
-    let crossings = crossings(net);
     for i in 0..net.strands.len() {
-        for (a, b) in spans(net, i, &crossings) {
+        for (a, b) in spans(net, i) {
             o.push_str("<g opacity=\"0.38\" transform=\"translate(9 12)\">");
             ribbon(net, i, a + 13.0, b - 13.0, 5.0, "#1c2417", &mut o);
             o.push_str("</g>\n");
@@ -79,44 +71,16 @@ pub fn svg(net: &Network, seed: u64, color: ColorMode) -> String {
     o
 }
 
-/// Every place one strand passes over another. Later strands go over earlier ones.
-fn crossings(net: &Network) -> Vec<Crossing> {
-    let pts: Vec<Vec<Pose>> = net.strands.iter().map(|s| s.curve.span(0.0, s.curve.len, 12.0)).collect();
-    let mut out = Vec::new();
-    for upper in 0..pts.len() {
-        for lower in 0..upper {
-            let (p, q) = (&pts[upper], &pts[lower]);
-            let step = net.strands[upper].curve.len / (p.len() - 1) as f64;
-            for i in 0..p.len() - 1 {
-                let mut j = 0;
-                while j + 1 < q.len() {
-                    let d = p[i].dist(q[j]);
-                    if d > 40.0 {
-                        j += ((d - 26.0) / 12.0) as usize;
-                        continue;
-                    }
-                    let side = |a: Pose, b: Pose, c: Pose| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0.0;
-                    let (a, b, c, d) = (p[i], p[i + 1], q[j], q[j + 1]);
-                    if side(a, b, c) != side(a, b, d) && side(c, d, a) != side(c, d, b) {
-                        out.push(Crossing { upper, lower, s: (i as f64 + 0.5) * step, angle: line_angle(a.th, c.th) });
-                    }
-                    j += 1;
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Stretches of strand `i` that are bridge deck.
-fn spans(net: &Network, i: usize, crossings: &[Crossing]) -> Vec<(f64, f64)> {
+fn spans(net: &Network, i: usize) -> Vec<(f64, f64)> {
     let st = &net.strands[i];
-    let mut w: Vec<(f64, f64)> = crossings
+    let mut w: Vec<(f64, f64)> = net
+        .crossings
         .iter()
         .filter(|c| c.upper == i)
         .map(|c| {
             let reach = (net.strands[c.lower].half_paved() + 9.0) / c.angle.sin() + st.half_paved() / c.angle.tan();
-            ((c.s - reach).max(0.0), (c.s + reach).min(st.curve.len))
+            ((c.s_upper - reach).max(0.0), (c.s_upper + reach).min(st.curve.len))
         })
         .collect();
     w.sort_by(|a, b| a.0.total_cmp(&b.0));

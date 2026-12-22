@@ -1,11 +1,14 @@
 //! Where the roads enter the page, and which of them pair up into through freeways.
 
 use crate::curve::{wrap, Curve, Pose};
+use crate::network::cross;
 use crate::rng::Rng;
 use std::f64::consts::TAU;
 
 /// Median centerline to the middle of each two-lane carriageway.
 pub const CARRIAGEWAY_OFFSET: f64 = 31.0;
+/// How far apart we would like freeway crossings to be.
+const APART: f64 = 1100.0;
 
 #[derive(Clone, Debug)]
 pub struct Road {
@@ -22,7 +25,7 @@ pub struct Plan {
 }
 
 pub fn plan(n: usize, seed: u64) -> Plan {
-    let page = if n < 4 { 3200.0 } else { 3700.0 + 450.0 * (n - 4) as f64 };
+    let page = if n < 4 { 3200.0 } else { 3700.0 + 550.0 * (n - 4) as f64 };
     let mut rng = Rng::new(seed, 1);
     let mut best: Option<(f64, Vec<f64>, Vec<(usize, usize)>)> = None;
     // Redraw the bearings until the freeways are gentle and nobody is squeezed in.
@@ -39,18 +42,60 @@ pub fn plan(n: usize, seed: u64) -> Plan {
     let (_, angles, pairs) = best.unwrap();
 
     let c = page / 2.0;
-    let roads: Vec<Road> = angles
-        .iter()
-        .map(|&a| {
-            // Aim near the middle, not exactly at it, so freeways don't all meet at a point.
-            let (tx, ty) = (c + rng.range(-160.0, 160.0), c + rng.range(-160.0, 160.0));
-            let t = c / a.cos().abs().max(a.sin().abs());
-            let (x, y) = (c + t * a.cos(), c + t * a.sin());
-            Road { pose: Pose { x, y, th: (ty - y).atan2(tx - x) } }
-        })
-        .collect();
-    let trunks = pairs.into_iter().map(|(a, b)| (a, b, freeway(roads[a].pose, roads[b].pose.reversed()))).collect();
+    let mut roads = Vec::new();
+    let mut trunks: Vec<(usize, usize, Curve)> = Vec::new();
+    // Shift the freeways apart, so that they cross in several places and not all in one.
+    // Ask for less and less until something fits.
+    let mut apart = if pairs.len() > 2 { APART } else { 0.0 };
+    loop {
+        let mut aim = vec![(0.0, 0.0); n];
+        if pairs.len() > 2 {
+            for &(a, b) in &pairs {
+                let across = angles[a] + wrap(angles[b] - angles[a]) / 2.0;
+                let shift = rng.range(-0.17, 0.17) * page;
+                let at = (shift * across.cos() + rng.range(-160.0, 160.0), shift * across.sin() + rng.range(-160.0, 160.0));
+                (aim[a], aim[b]) = (at, at);
+            }
+        } else {
+            // Near the middle, not exactly at it.
+            aim.iter_mut().for_each(|t| *t = (rng.range(-160.0, 160.0), rng.range(-160.0, 160.0)));
+        }
+        roads.clear();
+        roads.extend(angles.iter().zip(&aim).map(|(&a, t)| {
+            let far = c / a.cos().abs().max(a.sin().abs());
+            let (x, y) = (c + far * a.cos(), c + far * a.sin());
+            Road { pose: Pose { x, y, th: (c + t.1 - y).atan2(c + t.0 - x) } }
+        }));
+        trunks.clear();
+        trunks.extend(pairs.iter().map(|&(a, b)| (a, b, freeway(roads[a].pose, roads[b].pose.reversed()))));
+        if apart < 1.0 || well_spread(&trunks, page, apart) {
+            break;
+        }
+        apart *= 0.985;
+    }
     Plan { page, roads, trunks }
+}
+
+/// Are the crossings of the freeways `apart` from each other, near the middle and not too slanted?
+fn well_spread(trunks: &[(usize, usize, Curve)], page: f64, apart: f64) -> bool {
+    let mut at: Vec<Pose> = Vec::new();
+    for (i, a) in trunks.iter().enumerate() {
+        if a.2.min_radius() < 1500.0 {
+            return false;
+        }
+        for b in &trunks[..i] {
+            let hits = cross(&a.2, &b.2);
+            if hits.len() != 1 || hits[0].2 < 0.6 {
+                return false;
+            }
+            let p = hits[0].3;
+            if (p.x - page / 2.0).hypot(p.y - page / 2.0) > 0.25 * page || at.iter().any(|q| q.dist(p) < apart) {
+                return false;
+            }
+            at.push(p);
+        }
+    }
+    true
 }
 
 /// Sorted bearings with uneven gaps, none smaller than a floor.
@@ -59,7 +104,7 @@ fn bearings(n: usize, rng: &mut Rng) -> Vec<f64> {
     let floor = match n {
         3 => 1.25,
         4 => 1.05,
-        _ => even * 0.6,
+        _ => even * 0.68,
     };
     let w: Vec<f64> = (0..n).map(|_| rng.unit().powf(1.3) + 0.02).collect();
     let total: f64 = w.iter().sum();

@@ -1,0 +1,55 @@
+//! Route many seeds and summarize: `sweep ROADS FIRST COUNT`. Seeds run in parallel, each
+//! on one thread, so the time shown is CPU time for a whole picture.
+
+use interchange_core::{check::check, grow::grow_serial, layout::Layout};
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::time::Instant;
+
+fn main() {
+    let a: Vec<u64> = std::env::args().skip(1).map(|s| s.parse().expect("a number")).collect();
+    let (roads, first, count) = (a[0] as usize, a[1], a[2]);
+    let next = AtomicU64::new(first);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut rows: Vec<(u64, f64, Result<(f64, f64, f64), String>)> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let seed = next.fetch_add(1, SeqCst);
+                        if seed >= first + count {
+                            return out;
+                        }
+                        let t = Instant::now();
+                        let r = grow_serial(roads, seed).and_then(|(cost, net)| {
+                            let r = check(&Layout::new(&net, seed));
+                            if r.problems.is_empty() { Ok((cost, r.min_radius, r.min_crossing)) } else { Err(r.problems.join("; ")) }
+                        });
+                        out.push((seed, t.elapsed().as_secs_f64(), r));
+                    }
+                })
+            })
+            .collect();
+        hands.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    rows.sort_by_key(|r| r.0);
+    let (mut ok, mut cost, mut radius, mut angle) = (0, 0.0, f64::INFINITY, 90.0f64);
+    for (seed, _, r) in &rows {
+        match r {
+            Ok(r) => {
+                ok += 1;
+                cost += r.0;
+                radius = radius.min(r.1);
+                angle = angle.min(r.2);
+            }
+            Err(e) => println!("FAIL {seed}: {e}"),
+        }
+    }
+    let secs: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    println!(
+        "{roads} roads: {ok}/{count} ok, mean cost {:.0}, min radius {radius:.0}, min crossing {angle:.0}, CPU s mean {:.1} max {:.1}",
+        cost / ok.max(1) as f64,
+        secs.iter().sum::<f64>() / count as f64,
+        secs.iter().copied().fold(0.0, f64::max)
+    );
+}

@@ -63,7 +63,7 @@ pub fn svg(net: &Network, seed: u64, color: ColorMode) -> String {
     for i in 0..net.strands.len() {
         for (a, b) in spans(net, i, &crossings) {
             o.push_str("<g opacity=\"0.38\" transform=\"translate(9 12)\">");
-            ribbon(net, i, a, b, 5.0, "#1c2417", &mut o);
+            ribbon(net, i, a + 13.0, b - 13.0, 5.0, "#1c2417", &mut o);
             o.push_str("</g>\n");
             ribbon(net, i, a, b, 4.0, CONCRETE, &mut o);
             ribbon(net, i, a, b, 0.5, SHOULDER, &mut o);
@@ -133,7 +133,9 @@ fn aux(st: &Strand, s: f64, side: f64) -> f64 {
     let mut w: f64 = 0.0;
     for (i, e) in st.events.iter().enumerate() {
         let (a, b) = st.aux_range(i);
-        if e.side.sign() != side || s < a || s > b {
+        // A few feet of overlap hides the seam where the ramp takes over.
+        let (a0, b0) = if e.merge { (a - 3.0, b) } else { (a, b + 3.0) };
+        if e.side.sign() != side || s < a0 || s > b0 {
             continue;
         }
         let full = (a <= 0.0 && !e.merge) || (b >= st.curve.len && e.merge);
@@ -153,16 +155,19 @@ fn path_data(pts: &[(f64, f64)], o: &mut String) {
 /// The paved shape of a stretch of strand, extra lanes included, grown by `extra`.
 fn ribbon(net: &Network, i: usize, a: f64, b: f64, extra: f64, color: &str, o: &mut String) {
     let half = net.strands[i].half_paved() + extra;
-    band(net, i, a, b, half, color, o);
+    // Beside an extra lane the shoulder narrows to match the ramp's.
+    let widen = net.strands[i].branch_offset() + RAMP_PAVED - net.strands[i].half_paved();
+    band(net, i, a, b, half, widen, color, o);
 }
 
 fn lanes(net: &Network, i: usize, a: f64, b: f64, color: ColorMode, o: &mut String) {
     let st = &net.strands[i];
     let fill = if color == ColorMode::Route && st.lanes == 1 { ROUTES[st.dest % ROUTES.len()] } else { ASPHALT };
-    band(net, i, a, b, st.half_lanes() + 0.5, fill, o);
+    band(net, i, a, b, st.half_lanes() + 0.5, LANE, fill, o);
 }
 
-fn band(net: &Network, i: usize, a: f64, b: f64, half: f64, color: &str, o: &mut String) {
+#[allow(clippy::too_many_arguments)]
+fn band(net: &Network, i: usize, a: f64, b: f64, half: f64, widen: f64, color: &str, o: &mut String) {
     let st = &net.strands[i];
     let mut pts = Vec::new();
     // Run off the page rather than stopping dead at its edge.
@@ -178,11 +183,11 @@ fn band(net: &Network, i: usize, a: f64, b: f64, half: f64, color: &str, o: &mut
         poses.push((last.0, last.1.drive(0.0, 80.0)));
     }
     for (s, p) in &poses {
-        let q = p.offset(half + LANE * aux(st, *s, 1.0));
+        let q = p.offset(half + widen * aux(st, *s, 1.0));
         pts.push((q.x, q.y));
     }
     for (s, p) in poses.iter().rev() {
-        let q = p.offset(-half - LANE * aux(st, *s, -1.0));
+        let q = p.offset(-half - widen * aux(st, *s, -1.0));
         pts.push((q.x, q.y));
     }
     o.push_str("<path d=\"");

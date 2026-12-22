@@ -8,6 +8,8 @@ use crate::graph::Side;
 use crate::place::{Plan, CARRIAGEWAY_OFFSET};
 
 pub const LANE: f64 = 12.0;
+/// Half the pavement width of a one-lane ramp.
+pub const RAMP_PAVED: f64 = 10.0;
 /// A branch eases away from its parent over this length ...
 pub const PEEL: f64 = 240.0;
 /// ... reaching this radius (relative to the parent) at the end of it.
@@ -55,7 +57,11 @@ impl Strand {
 
     /// Half the width of the pavement, shoulders included.
     pub fn half_paved(&self) -> f64 {
-        self.half_lanes() + if self.lanes > 1 { 6.0 } else { 4.0 }
+        if self.lanes > 1 {
+            self.half_lanes() + 6.0
+        } else {
+            RAMP_PAVED
+        }
     }
 
     /// Centerline distance from this strand to a ramp running in the lane beside it.

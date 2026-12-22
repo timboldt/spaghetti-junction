@@ -21,8 +21,10 @@ pub struct Taste {
     pub crossing: f64,
     /// Cost of putting another exit or entrance on a freeway rather than on a ramp.
     pub freeway_node: f64,
-    /// Cost per radian turned beyond a U-turn; low values give more loops.
+    /// Cost per radian turned beyond a U-turn.
     pub loopiness: f64,
+    /// Fixed cost of a loop, so loops stay the exception.
+    pub loop_ramp: f64,
 }
 
 const RADII: [f64; 6] = [215.0, 280.0, 380.0, 540.0, 800.0, 1300.0];
@@ -31,9 +33,16 @@ const MOVES: [f64; 9] =
     [0.0, 1.0 / 1100.0, -1.0 / 1100.0, 1.0 / 520.0, -1.0 / 520.0, 1.0 / 320.0, -1.0 / 320.0, 1.0 / 215.0, -1.0 / 215.0];
 const STEP: f64 = 90.0;
 const PROBE: f64 = 15.0;
-const RAMP_HALF: f64 = 10.0;
 const CELL: f64 = 62.0;
-const MAX_POPS: usize = 5000;
+
+/// Give up after this many states ...
+const MAX_POPS: usize = 3000;
+/// ... or this many after finding a first answer.
+const POLISH: usize = 400;
+/// Lean toward the goal: slightly less thorough, much faster.
+const WEIGHT: f64 = 1.25;
+/// Expected cost per radian of turning still to do.
+const BEND: f64 = 200.0;
 const BORDER: f64 = 110.0;
 /// Within this distance of its own split or merge a ramp may be close to its parent.
 const GORE: f64 = 480.0;
@@ -48,7 +57,12 @@ struct Sample {
     half: f64,
     /// Beside or just past a split or merge.
     busy: bool,
+    /// So close to a split or merge that nothing may cross here.
+    node: bool,
 }
+
+/// No bridge within this distance of a split or merge, along the road.
+const NODE_CLEAR: f64 = 110.0;
 
 /// How strict to be. The search keeps a margin that smoothing may then use up.
 #[derive(Clone, Copy)]
@@ -98,6 +112,7 @@ impl<'a> Field<'a> {
                     strand: i,
                     half: st.half_paved(),
                     busy,
+                    node: st.events.iter().any(|e| (e.s - s).abs() < NODE_CLEAR),
                 });
             }
         }
@@ -106,7 +121,7 @@ impl<'a> Field<'a> {
             let mut stub = |p: Pose| {
                 for k in 0..40 {
                     let at = |k: i32| p.drive(0.0, k as f64 * 15.0);
-                    f.push(Sample { p: at(k), next: at(k + 1), s: 0.0, strand: NO_STRAND, half: RAMP_HALF, busy: true });
+                    f.push(Sample { p: at(k), next: at(k + 1), s: 0.0, strand: NO_STRAND, half: RAMP_PAVED, busy: true, node: false });
                 }
             };
             if !net.has_origin(r) && r != from {
@@ -117,6 +132,22 @@ impl<'a> Field<'a> {
             }
         }
         f
+    }
+
+    /// Does another road cross `strand` close to station `s`?
+    fn crossed_near(&self, strand: usize, s: f64) -> bool {
+        let c = &self.net.strands[strand].curve;
+        let p = c.span((s - NODE_CLEAR).max(0.0), (s + NODE_CLEAR).min(c.len), PROBE);
+        p.windows(2).any(|w| {
+            let (cx, cy) = self.cell(w[0]);
+            (cy.saturating_sub(1)..(cy + 2).min(self.cols)).any(|y| {
+                (cx.saturating_sub(1)..(cx + 2).min(self.cols)).any(|x| {
+                    self.cells[y * self.cols + x]
+                        .iter()
+                        .any(|q| q.strand != strand && segments_cross(w[0], w[1], q.p, q.next))
+                })
+            })
+        })
     }
 
     fn cell(&self, p: Pose) -> (usize, usize) {
@@ -163,7 +194,7 @@ impl<'a> Field<'a> {
                         continue;
                     }
                     let angle = line_angle(q.p.th, b.th);
-                    let need = RAMP_HALF + q.half + lim.gap + if q.busy { 6.0 } else { 0.0 };
+                    let need = RAMP_PAVED + q.half + lim.gap + if q.busy { 6.0 } else { 0.0 };
                     if angle < lim.angle {
                         if d < need {
                             return None;
@@ -171,7 +202,7 @@ impl<'a> Field<'a> {
                         nearest = nearest.min(d - need);
                     }
                     if d < 32.0 && segments_cross(a, b, q.p, q.next) {
-                        if angle < lim.angle {
+                        if angle < lim.angle || q.node || gone.min(left) < NODE_CLEAR {
                             return None;
                         }
                         cost += self.taste.crossing * (1.0 + 2.0 * angle.cos().powi(2));
@@ -255,7 +286,7 @@ fn ports(f: &Field, road: usize, merge: bool) -> Vec<Port> {
         let (mut lo, mut hi) = if merge { (st.last_diverge(), len) } else { (0.0, st.first_merge()) };
         lo = lo.max(if matches!(st.start, End::Road(_)) { 420.0 } else { 300.0 });
         hi = hi.min(len - if matches!(st.end, End::Road(_)) { 420.0 } else { 300.0 });
-        let clear = if trunk { 540.0 } else { 440.0 };
+        let clear = if trunk { 500.0 } else { 400.0 };
         let mut s = lo;
         while s <= hi {
             let here = s;
@@ -283,6 +314,9 @@ fn ports(f: &Field, road: usize, merge: bool) -> Vec<Port> {
 
 fn port(f: &Field, strand: usize, s: f64, side: Side, merge: bool) -> Option<Port> {
     let st = &f.net.strands[strand];
+    if f.crossed_near(strand, s) {
+        return None;
+    }
     let (o, sg) = (st.branch_offset(), side.sign());
     let n = (PEEL / DS) as usize;
     let fixed: Vec<Pose> = (0..=n)
@@ -303,9 +337,10 @@ fn port(f: &Field, strand: usize, s: f64, side: Side, merge: bool) -> Option<Por
     let coarse: Vec<Pose> = fixed.iter().step_by(3).copied().collect();
     let (gone, left, from, to) = if merge { (1e6, 0.0, none, tie) } else { (0.0, 1e6, tie, none) };
     let mut cost = f.probe_path(&coarse, gone, left, from, to, SEARCH)?;
-    // Along the lane itself, count every step as right at the split.
     for w in lane.windows(2) {
-        cost += f.probe(w[0], w[1], gone, left, from, to, SEARCH)?;
+        // A road may pass under the added lane, but not right at the split.
+        let away = NODE_CLEAR + 1.0;
+        cost += f.probe(w[0], w[1], gone.max(away), left.max(away), from, to, SEARCH)?;
     }
     // Bridges right at a split or merge are ugly even when the parent does the crossing.
     if st.lanes > 1 {
@@ -327,6 +362,7 @@ struct Node {
     parent: usize,
     port: usize,
     turned: f64,
+    depth: u32,
 }
 
 #[derive(PartialEq)]
@@ -354,6 +390,11 @@ struct Pricer<'a>(&'a Taste);
 impl Pricer<'_> {
     fn arc(&self, k: f64, len: f64) -> f64 {
         len * (1.0 + self.0.gentle * (TIGHTEST * k).powi(2))
+    }
+    /// One arc through `turn` radians. Loops are expected to be slow and tight.
+    fn sweep(&self, k: f64, turn: f64) -> f64 {
+        let len = turn / k.abs();
+        if turn > 3.4 { self.0.loop_ramp + len * (1.0 + 0.25 * self.0.gentle * (TIGHTEST * k).powi(2)) } else { self.arc(k, len) }
     }
     /// Changing the wheel angle; going straight from left to right costs double.
     fn steer(&self, k0: f64, k1: f64) -> f64 {
@@ -385,33 +426,41 @@ pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize) -> Option
         let b = ((k * TIGHTEST * 2.0).round() + 2.0).clamp(0.0, 4.0) as usize;
         (((c(p.y) * size + c(p.x)) * 36) + h) * 5 + b
     };
-    let guess = |p: Pose| goals.iter().map(|g| p.dist(g.pose) + g.cost).fold(f64::INFINITY, f64::min);
+    // Distance left, plus something for the turning that is bound to be needed.
+    let ahead = |p: Pose, g: &Port| {
+        let toward = (g.pose.y - p.y).atan2(g.pose.x - p.x);
+        p.dist(g.pose) + BEND * (wrap(toward - p.th).abs() + wrap(g.pose.th - toward).abs())
+    };
+    let guess = |p: Pose| goals.iter().map(|g| WEIGHT * ahead(p, g) + g.cost).fold(f64::INFINITY, f64::min);
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut open = BinaryHeap::new();
     for (i, s) in starts.iter().enumerate() {
         open.push(Entry(s.cost + guess(s.pose), i));
-        nodes.push(Node { pose: s.pose, k: s.k, g: s.cost, gone: s.reach(), parent: NO_STRAND, port: i, turned: 0.0 });
+        nodes.push(Node { pose: s.pose, k: s.k, g: s.cost, gone: s.reach(), parent: NO_STRAND, port: i, turned: 0.0, depth: 0 });
     }
     let mut best: Vec<(f64, usize, Shot)> = Vec::new();
     let mut limit = f64::INFINITY;
     let mut shots: Vec<Shot> = Vec::new();
     let mut pops = 0;
+    let mut stop_at = MAX_POPS;
     while let Some(Entry(f, i)) = open.pop() {
         pops += 1;
-        if f >= limit || pops > MAX_POPS {
+        if f >= limit || pops > stop_at {
             break;
         }
-        let Node { pose, k, g, gone, port, turned, parent } = nodes[i];
+        let Node { pose, k, g, gone, port, turned, parent, depth } = nodes[i];
         let first = parent == NO_STRAND;
         if !first && g as f32 > seen[key(pose, k)] + 0.01 {
             continue;
         }
 
         shots.clear();
+        // Shooting again from further along the same curve rarely finds anything new.
+        let aim = first || nodes[parent].k != k || depth % 3 == 0;
         for (gi, goal) in goals.iter().enumerate() {
             let base = g + goal.cost;
-            if base + pose.dist(goal.pose) < limit {
+            if aim && base + ahead(pose, goal) < limit {
                 fan(pose, k, turned, goal, gi, base, &price, taste, limit, first, &mut shots);
             }
         }
@@ -426,6 +475,7 @@ pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize) -> Option
                 if shot.cost + extra < limit {
                     limit = shot.cost + extra;
                     best.push((limit, i, *shot));
+                    stop_at = stop_at.min(pops + POLISH);
                 }
             }
         }
@@ -441,7 +491,7 @@ pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize) -> Option
             }
             let mut ng = g + price.arc(nk, STEP) + price.steer(k, nk);
             if turned.abs() > PI {
-                ng += taste.loopiness * (nk * STEP).abs();
+                ng += (taste.loopiness + taste.loop_ramp) * (nk * STEP).abs();
             }
             let end = pose.drive(nk, STEP);
             if ng >= limit || ng as f32 >= seen[key(end, nk)] {
@@ -460,7 +510,7 @@ pub fn find_ramp(net: &Network, taste: &Taste, from: usize, to: usize) -> Option
             let f = ng + guess(end);
             if f < limit {
                 open.push(Entry(f, nodes.len()));
-                nodes.push(Node { pose: end, k: nk, g: ng, gone: gone + STEP, parent: i, port, turned });
+                nodes.push(Node { pose: end, k: nk, g: ng, gone: gone + STEP, parent: i, port, turned, depth: depth + 1 });
             }
         }
     }
@@ -522,7 +572,7 @@ fn fan(p: Pose, k: f64, turned: f64, goal: &Port, gi: usize, base: f64, price: &
                         continue;
                     }
                     let (k1, k2) = (s1 / r1, s2 / r2);
-                    let mut cost = base + price.arc(k1, t1 * r1) + len + price.arc(k2, t2 * r2);
+                    let mut cost = base + price.sweep(k1, t1) + len + price.sweep(k2, t2);
                     cost += price.steer(k, k1) + price.steer(k1, 0.0) + price.steer(0.0, k2) + price.steer(k2, goal.k);
                     // A straight too short to notice between opposite curves is a wiggle.
                     if len < 150.0 && s1 != s2 {

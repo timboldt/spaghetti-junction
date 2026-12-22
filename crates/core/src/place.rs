@@ -22,7 +22,7 @@ pub struct Plan {
 }
 
 pub fn plan(n: usize, seed: u64) -> Plan {
-    let page = 4200.0 + 450.0 * (n.max(4) - 4) as f64;
+    let page = if n < 4 { 3200.0 } else { 3700.0 + 450.0 * (n - 4) as f64 };
     let mut rng = Rng::new(seed, 1);
     let mut best: Option<(f64, Vec<f64>, Vec<(usize, usize)>)> = None;
     // Redraw the bearings until the freeways are gentle and nobody is squeezed in.

@@ -5,8 +5,10 @@ pub mod geom;
 pub mod graph;
 pub mod grow;
 pub mod json;
+mod raster;
 pub mod rng;
 pub mod roads;
+mod route;
 pub mod svg;
 
 use geom::V;
@@ -39,25 +41,29 @@ const LAYOUTS: usize = 3;
 
 /// Grow every attempt, on as many threads as there are cores. Each attempt has its own random
 /// stream, and results come back in attempt order.
-fn grow_all(layout: &Layout, stream: u64) -> Vec<Result<Network, Movement>> {
+fn grow_all(layout: &Layout, stream: u64, attempts: usize) -> Vec<Result<Network, Movement>> {
     let one = |attempt: usize| {
         let mut rng = Rng::new(stream.wrapping_add(attempt as u64 * 0x1_0000_0001));
-        grow::grow(layout, attempt, &mut rng)
+        if layout.roads.len() <= 4 {
+            grow::grow(layout, attempt, &mut rng)
+        } else {
+            route::grow(layout, attempt, &mut rng)
+        }
     };
     // WASM has no threads to spawn.
     let threads = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, usize::from) };
     if threads == 1 {
-        return (0..ATTEMPTS).map(one).collect();
+        return (0..attempts).map(one).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut done: Vec<(usize, Result<Network, Movement>)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(ATTEMPTS))
+        let workers: Vec<_> = (0..threads.min(attempts))
             .map(|_| {
                 scope.spawn(|| {
                     let mut mine = Vec::new();
                     loop {
                         let attempt = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if attempt >= ATTEMPTS {
+                        if attempt >= attempts {
                             return mine;
                         }
                         mine.push((attempt, one(attempt)));
@@ -72,8 +78,8 @@ fn grow_all(layout: &Layout, stream: u64) -> Vec<Result<Network, Movement>> {
 }
 
 pub fn generate(roads: u32, seed: u64) -> Result<Junction, String> {
-    if !(3..=4).contains(&roads) {
-        return Err(format!("{roads} roads are not supported yet (only 3 and 4)"));
+    if !(3..=12).contains(&roads) {
+        return Err(format!("{roads} roads are not supported (3 to 12)"));
     }
     let mut rng = Rng::new(seed.wrapping_mul(2).wrapping_add(u64::from(roads)));
     let mut reason = String::new();
@@ -81,7 +87,12 @@ pub fn generate(roads: u32, seed: u64) -> Result<Junction, String> {
         let layout = roads::layout(roads as usize, &mut rng);
         let stream = (rng.next_f64() * 4e9) as u64;
         let mut nets = Vec::new();
-        for result in grow_all(&layout, stream) {
+        let attempts = match roads {
+            3 | 4 => ATTEMPTS,
+            5..=8 => 16,
+            _ => 8,
+        };
+        for result in grow_all(&layout, stream, attempts) {
             match result {
                 Ok(net) => nets.push(net),
                 Err(m) => reason = format!("no drivable ramp from road {} to road {}", m.from, m.to),

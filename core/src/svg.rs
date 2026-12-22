@@ -361,6 +361,7 @@ pub fn to_svg(j: &Junction) -> String {
     s.push_str("</g>\n");
 
     // Route markers where each road leaves the page.
+    let mut placed: Vec<V> = Vec::new();
     for (node, n) in j.graph.nodes.iter().enumerate() {
         if n.kind != NodeKind::Source {
             continue;
@@ -376,8 +377,9 @@ pub fn to_svg(j: &Junction) -> String {
         };
         let at = (0..pts.len())
             .map(|k| pts[k].add(V::right(heading_at(pts, k)).mul(105.0)))
-            .find(|&p| inside(p))
+            .find(|&p| inside(p) && placed.iter().all(|q| q.dist(p) > 130.0))
             .unwrap_or_else(|| pts[0].add(V::dir(h).mul(260.0)).add(V::right(h).mul(105.0)));
+        placed.push(at);
         let _ = writeln!(
             s,
             "<circle cx=\"{0:.1}\" cy=\"{1:.1}\" r=\"48\" fill=\"#1d4f91\" stroke=\"#ffffff\" stroke-width=\"7\"/><text x=\"{0:.1}\" y=\"{2:.1}\" font-family=\"Helvetica, Arial, sans-serif\" font-weight=\"bold\" font-size=\"56\" text-anchor=\"middle\" fill=\"#ffffff\">{road}</text>",

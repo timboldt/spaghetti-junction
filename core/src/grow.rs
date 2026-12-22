@@ -61,6 +61,13 @@ pub struct Network {
     pub cost: f64,
 }
 
+impl Network {
+    /// A network grown elsewhere, ready to be cut into a graph.
+    pub(crate) fn from_paths(paths: Vec<Path>, cost: f64) -> Network {
+        Network { paths, routes: Vec::new(), cost }
+    }
+}
+
 /// Where a ramp can start or end.
 struct Port {
     attach: Option<Attach>,

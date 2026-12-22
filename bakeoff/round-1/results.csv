@@ -1,0 +1,5 @@
+model,outcome,cost_usd,wall_min,api_min,turns,input,output,cache_read,cache_write,models_used,permission_mode,denied,peeked,uncommitted,built,valid,failures,problem_kinds,median_sec,repeatable
+claude-opus-5-5,success,11.05,95.4,32.6,129,232,194638,23987815,294562,claude-opus-5-5,auto,0,0,0,yes,98/100,unroutable=2,,1.8078636252321303,yes
+claude-opus-5-6,success,4.54,37.2,12.8,60,68,96487,4801588,206593,claude-opus-5-6,auto,0,0,0,yes,100/100,,,1.068198208231479,yes
+claude-sonnet-5-5,success,3.1,27.5,18.6,53,96,152591,7511730,206554,claude-sonnet-5-5,auto,0,0,0,yes,100/100,,,0.6756736659444869,yes
+claude-sonnet-5-6,success,1.96,56.5,9.3,47,62,88322,4096249,166240,claude-sonnet-5-6,auto,0,0,0,yes,100/100,,,2.3730512922629714,yes

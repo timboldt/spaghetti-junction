@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Spaghetti Junction bake-off</title>
+<meta name="claude:search" content="Results of a bake-off in which four Claude models built the same freeway interchange generator in Rust. Compare their pictures side by side by seed and road count, then see cost, time, hidden-test scores and conclusions. Styled like American highway signs. Also known as a model comparison or coding benchmark write-up.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1613);--ink:light-dark(#13201b,#eef4f0);--soft:light-dark(#51615a,#a9b9b1);--sign:light-dark(#006747,#00523a);--yel:#ffcd00;--line:light-dark(#cfd8d3,#2c3b34);--bar:light-dark(#006747,#3fae86)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Overpass,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.in{max-width:1240px;margin:auto}
+.sign{background:var(--sign);color:#fff}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.05;margin:0 0 14px;font-weight:800;max-width:20ch}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.15;margin:0 0 14px;font-weight:800}h3{margin:0 0 4px;font-size:19px}
+p{max-width:68ch;margin:0 0 14px}li{max-width:68ch;margin-bottom:10px}ul,ol{padding-left:22px;margin:0}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0}
+button{font:600 16px/1 Overpass,"Helvetica Neue",Arial,sans-serif;min-height:44px;padding:4px 16px 0;border:2px solid #fff;border-radius:8px;background:transparent;color:#fff;cursor:pointer}
+button[aria-pressed=true]{background:#fff;color:#006747}button:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+#pics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+@media(max-width:1000px){#pics{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){#pics{grid-template-columns:minmax(0,1fr)}}
+figure{margin:0}figure img{display:block;width:100%;height:auto;aspect-ratio:1;border-radius:8px;border:2px solid #fff}
+figcaption{font-size:15px;line-height:1.4;padding-top:10px}figcaption b{display:block;font-size:19px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:36px}
+.row{display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px;align-items:center;margin:9px 0;font-size:16px}
+.track{display:flex;align-items:center;gap:8px;white-space:nowrap}.track i{display:block;height:22px;background:var(--bar);border-radius:3px;flex:none}
+.note{color:var(--soft);font-size:15px}.warn{background:var(--yel);color:#17130a}
+pre{overflow-x:auto;border:1px solid var(--line);border-radius:8px;padding:14px;font-size:14px}code{overflow-wrap:anywhere}
+</style></head><body>
+<header class="band sign"><div class="in">
+<h1>Four models built the same interchange. Only the pictures told them apart.</h1>
+<p>Each Claude model got the same plan: write a Rust program that joins every freeway entrance to every exit, with no lights, roundabouts or weaving. They are shown in the order the project owner ranked them by eye.</p>
+<div class="pick" id="roads" role="group" aria-label="Number of roads"></div>
+<div id="pics"></div>
+<div class="pick" id="seeds" role="group" aria-label="Seed"></div>
+</div></header>
+<main>
+<section class="band"><div class="in"><h2>Opus 5.6 looked best. Sonnet 5.6 cost the least.</h2>
+<div class="two" id="bars"></div>
+<p class="note" style="margin-top:20px">Costs are Claude Code's estimates at API prices, not a bill. Total time includes each model running its own builds and tests. Opus 5.5's two misses were seeds it reported as unroutable. Every picture that was drawn passed.</p>
+</div></section>
+<section class="band warn"><div class="in"><h2>What we learned</h2><ol>
+<li><b>Passing the checks isn't the same as looking right.</b> The entry ranked last had a perfect score.</li>
+<li><b>Both 5.6 models beat both 5.5 models on looks,</b> and each cost less than its 5.5 counterpart.</li>
+<li><b>More effort didn't buy a better result here.</b> Opus 5.5 cost the most, took the longest, and had the only two misses.</li>
+<li><b>Total time and cost measure different things.</b> Sonnet 5.6 was the cheapest but second slowest, because it spent most of its time waiting for its own tests.</li>
+</ol></div></section>
+<section class="band"><div class="in two">
+<div><h2>How it worked</h2><ul>
+<li>Every model had the same starting code, plan and prompt, medium effort and a $25 cap.</li>
+<li>They ran one at a time in shuffled order on 21 December 2026, with nobody to answer questions.</li>
+<li>A separate checker then ran each program on 100 seeds the models weren't told: 50 each with 3 and 4 roads.</li>
+<li>It checked that every entrance reaches every other exit, that no traffic has to weave, and that curves, crossings and gaps stay within limits.</li>
+</ul></div>
+<div><h2>Read this with care</h2><ul>
+<li>This was one run per model, so luck could explain some of the differences.</li>
+<li>The ranking is one person's taste. The picture sheet hid model names behind letters, but costs and times were visible while the models ran.</li>
+<li>Opus 5.6 wrote the plan, the prompt, the scorer and this page. It is also an entrant, and the winner.</li>
+<li>The models shared a temp folder. A search of their commands found no sign of one using another's files, but it wasn't an exhaustive audit.</li>
+<li>Three and four roads are the easy cases. The real test is eight or more.</li>
+</ul></div></div></section>
+<section class="band sign"><div class="in"><h2>Try the code</h2>
+<p>Each entry is a branch of the spaghetti-junction repository: <code>bakeoff/opus-5-6</code>, <code>bakeoff/sonnet-5-6</code>, <code>bakeoff/opus-5-5</code> and <code>bakeoff/sonnet-5-5</code>. Check one out and run:</p>
+<pre>cargo run --release -p cli -- --roads 4 --seed 7301 --svg out.svg --json out.json</pre>
+</div></section>
+</main>
+<script>
+{
+const M=[
+ {id:'opus-5-6',n:'Opus 5.6',t:'Smooth, compact ramps in a convincing landscape.',cost:4.54,wall:37.2,api:12.8,ok:100},
+ {id:'sonnet-5-6',n:'Sonnet 5.6',t:'Sweeping loops, closest to real spaghetti. Some ramps are oddly straight.',cost:1.96,wall:56.5,api:9.3,ok:100},
+ {id:'opus-5-5',n:'Opus 5.5',t:'Believable, but knotted at the center, with some wobbly ramps.',cost:11.05,wall:95.4,api:32.6,ok:98},
+ {id:'sonnet-5-5',n:'Sonnet 5.5',t:'Follows the rules, with long detours and bridges in odd places.',cost:3.10,wall:27.5,api:18.6,ok:100}];
+const $=i=>document.getElementById(i);let roads=4,seed=7301;
+$('pics').innerHTML=M.map((m,i)=>`<figure><img id="p-${m.id}" width="900" height="900" alt=""><figcaption><b>${i+1}. ${m.n}</b>${m.t}</figcaption></figure>`).join('');
+const group=(id,vals,label,get,set)=>{
+ $(id).innerHTML=vals.map(v=>`<button type="button" id="${id}-${v}" data-v="${v}">${label(v)}</button>`).join('');
+ $(id).addEventListener('click',e=>{const b=e.target.closest('button');if(b){set(+b.dataset.v);draw()}});
+ return()=>$(id).querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.v===get()))};
+const marks=[group('roads',[3,4],v=>v+' roads',()=>roads,v=>roads=v),
+ group('seeds',[7301,7302,7303],v=>'Seed '+v,()=>seed,v=>seed=v)];
+function draw(){marks.forEach(f=>f());M.forEach(m=>{const p=$('p-'+m.id);p.src=`img/${m.id}-${roads}-${seed}.jpg`;p.alt=`${m.n}: interchange with ${roads} roads, seed ${seed}`})}
+draw();
+$('bars').innerHTML=[['Cost','cost',v=>'$'+v.toFixed(2)],['Total time','wall',v=>v+' min'],['Time the model was working','api',v=>v+' min'],['Valid pictures, out of 100','ok',v=>v]]
+ .map(([h,k,f])=>{const top=Math.max(...M.map(m=>m[k]));return`<div><h3>${h}</h3>`+M.map(m=>`<div class="row"><span>${m.n}</span><span class="track"><i style="width:${(m[k]/top*68).toFixed(1)}%"></i><b>${f(m[k])}</b></span></div>`).join('')+'</div>'}).join('');
+}
+</script></body></html>

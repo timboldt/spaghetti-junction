@@ -8,6 +8,7 @@ use crate::curve::Pose;
 use crate::heights::Heights;
 use crate::network::*;
 use crate::rng::Rng;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,34 +46,63 @@ const SUN: (f64, f64) = (0.42, 0.57);
 const ROOMY: f64 = 2.0;
 
 pub fn svg(net: &Network, tall: &Heights, seed: u64, color: ColorMode) -> String {
+    let mut o = open(net);
+    ground(net, seed, &mut o);
+    roads(net, tall, color, &mut o);
+    o.push_str("</svg>\n");
+    o
+}
+
+/// Only the landscape, leaving room for all the roads.
+pub fn ground_svg(net: &Network, seed: u64) -> String {
+    let mut o = open(net);
+    ground(net, seed, &mut o);
+    o.push_str("</svg>\n");
+    o
+}
+
+/// Only the roads, to lay over `ground_svg`.
+pub fn roads_svg(net: &Network, tall: &Heights, color: ColorMode) -> String {
+    let mut o = open(net);
+    roads(net, tall, color, &mut o);
+    o.push_str("</svg>\n");
+    o
+}
+
+fn open(net: &Network) -> String {
     let page = net.plan.page;
-    let mut o = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {page} {page}\" width=\"1400\" height=\"1400\">\n\
-         <rect width=\"{page}\" height=\"{page}\" fill=\"{GRASS}\"/>\n"
-    );
-    scenery(net, seed, &mut o);
+    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {page} {page}\" width=\"1400\" height=\"1400\">\n")
+}
+
+fn ground(net: &Network, seed: u64, o: &mut String) {
+    let page = net.plan.page;
+    writeln!(o, "<rect width=\"{page}\" height=\"{page}\" fill=\"{GRASS}\"/>").unwrap();
+    scenery(net, seed, o);
+}
+
+fn roads(net: &Network, tall: &Heights, color: ColorMode, o: &mut String) {
     o.push_str("<g fill=\"none\" stroke-linejoin=\"round\">\n");
     let whole: Vec<(usize, f64, f64)> = (0..net.strands.len()).map(|i| (i, 0.0, net.strands[i].curve.len)).collect();
     for &(i, a, b) in &whole {
-        ribbon(net, i, a, b, 13.0, VERGE, &mut o);
+        ribbon(net, i, a, b, 13.0, VERGE, o);
     }
     o.push_str("<g opacity=\"0.4\">\n");
     for &(i, a, b) in &whole {
-        shadow(net, tall, i, a, b, &mut o);
+        shadow(net, tall, i, a, b, o);
     }
     o.push_str("</g>\n");
     let decks: Vec<(usize, f64, f64)> = whole.iter().flat_map(|w| decks(net, tall, w.0)).collect();
     for &(i, a, b) in &decks {
-        ribbon(net, i, a, b, EDGE, CONCRETE, &mut o);
+        ribbon(net, i, a, b, EDGE, CONCRETE, o);
     }
     for &(i, a, b) in &whole {
-        ribbon(net, i, a, b, 0.0, SHOULDER, &mut o);
+        ribbon(net, i, a, b, 0.0, SHOULDER, o);
     }
     for &(i, a, b) in &whole {
-        lanes(net, i, a, b, color, &mut o);
+        lanes(net, i, a, b, color, o);
     }
     for &(i, a, b) in &whole {
-        markings(net, i, a, b, &mut o);
+        markings(net, i, a, b, o);
     }
 
     let mut bridges: Vec<(f64, usize, f64, f64, f64)> = (0..net.strands.len()).flat_map(|i| spans(net, tall, i)).collect();
@@ -83,17 +113,15 @@ pub fn svg(net: &Network, tall: &Heights, seed: u64, color: ColorMode) -> String
         let th = net.strands[i].curve.at((a + b) / 2.0).th;
         let along = (dx * th.cos() + dy * th.sin()).clamp(-0.3 * (b - a), 0.3 * (b - a));
         write!(o, "<g opacity=\"0.42\" transform=\"translate({dx:.0} {dy:.0})\">").unwrap();
-        ribbon(net, i, a + 11.0 + (-along).max(0.0), b - 11.0 - along.max(0.0), EDGE, SHADE, &mut o);
+        ribbon(net, i, a + 11.0 + (-along).max(0.0), b - 11.0 - along.max(0.0), EDGE, SHADE, o);
         o.push_str("</g>\n");
-        ribbon(net, i, a, b, EDGE + 1.0, RAIL, &mut o);
-        ribbon(net, i, a, b, EDGE, CONCRETE, &mut o);
-        ribbon(net, i, a, b, 0.0, SHOULDER, &mut o);
-        lanes(net, i, a, b, color, &mut o);
-        markings(net, i, a, b, &mut o);
+        ribbon(net, i, a, b, EDGE + 1.0, RAIL, o);
+        ribbon(net, i, a, b, EDGE, CONCRETE, o);
+        ribbon(net, i, a, b, 0.0, SHOULDER, o);
+        lanes(net, i, a, b, color, o);
+        markings(net, i, a, b, o);
     }
     o.push_str("</g>\n");
-    o.push_str("</svg>\n");
-    o
 }
 
 /// Stretches of strand `i` to draw again over what they cross: (height, strand, from, to, drop
@@ -334,7 +362,18 @@ fn scenery(net: &Network, seed: u64, o: &mut String) {
         writeln!(o, "<circle cx=\"{x:.0}\" cy=\"{y:.0}\" r=\"{r:.0}\" fill=\"url(#{})\"/>", ["a", "b"][i % 2]).unwrap();
     }
 
-    let road: Vec<Pose> = net.strands.iter().flat_map(|s| s.curve.span(0.0, s.curve.len, 30.0)).collect();
+    // Road points by grid square, so that each tree only looks at the squares around it.
+    const SQUARE: f64 = 90.0;
+    let square = |v: f64| (v / SQUARE).floor() as i64;
+    let mut road: HashMap<(i64, i64), Vec<Pose>> = HashMap::new();
+    for p in net.strands.iter().flat_map(|s| s.curve.span(0.0, s.curve.len, 30.0)) {
+        road.entry((square(p.x), square(p.y))).or_default().push(p);
+    }
+    let clear = |x: f64, y: f64, gap: f64| {
+        let (i, j) = (square(x), square(y));
+        let near = (i - 1..=i + 1).flat_map(|i| (j - 1..=j + 1).map(move |j| (i, j)));
+        near.filter_map(|at| road.get(&at)).flatten().all(|p| (p.x - x).hypot(p.y - y) > gap)
+    };
     let mut trees: Vec<(f64, f64, f64, usize)> = Vec::new();
     let step = 34.0;
     let n = (page / step) as usize + 1;
@@ -347,7 +386,7 @@ fn scenery(net: &Network, seed: u64, o: &mut String) {
             if woods + 0.08 * luck < 0.6 && luck > 0.012 {
                 continue;
             }
-            if road.iter().all(|p| (p.x - x).hypot(p.y - y) > 62.0 + r) {
+            if clear(x, y, 62.0 + r) {
                 trees.push((x, y, r, shade));
             }
         }

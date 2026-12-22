@@ -11,10 +11,14 @@ they're drawn as over/under bridges.
 ```sh
 cargo run --release -p cli -- --roads 8 --seed 7 --svg out.svg --json out.json
 cargo test --release --workspace
-cargo check -p web --target wasm32-unknown-unknown   # web crate is a stub for now
+crates/web/build.sh && open target/web/index.html    # the web page
 ```
 
-- `crates/core` does the work, `crates/cli` is the command line and `crates/web` is a stub.
+- `crates/core` does the work, `crates/cli` is the command line and `crates/web` is the web page.
+- The web page is one file with the generator built in as WebAssembly, so it needs no server. It needs the
+  `wasm32-unknown-unknown` Rust target and Python 3 to build. It has a replay of the growth, SVG export, and
+  links that hold the settings, such as `#r8-s42-d50`. Such a link gives the same picture on any computer, but
+  not the one the command line gives for that seed: in the page the eight growths never copy each other.
 - Any road count from 3 to 12 works. On an 8-core Mac a picture takes about 2 s for 3 roads, 5 s for 4,
   15 to 20 s for 5 to 8 and 30 to 45 s for 12, using all cores.
 - `--density` runs from 0, spread out, to 1, a dense tangle. The default is 0.5. It shrinks the page while curves
@@ -22,8 +26,7 @@ cargo check -p web --target wasm32-unknown-unknown   # web crate is a stub for n
   room to give up, and dense pictures take a little longer.
 - `crates/shots.sh 4 1 2 3` renders 4-road seeds 1, 2 and 3 to PNG files in `target/out`. Build `cli` first.
 - Exit code 0 on success, 2 if a seed can't be routed, with the reason on stderr.
-- `PLAN.md` describes the approach and the JSON format. Steps 1 to 5 are done. The web page is
-  still to come.
+- `PLAN.md` describes the approach and the JSON format. All its steps are done.
 - `cargo run --release -p interchange-core --example sweep -- 8 1 20` routes 8-road seeds 1 to 20 and
   prints success rate, cost, trip lengths and bend changes. `python3 crates/check_json.py FILE...` is an
   independent check of the JSON.

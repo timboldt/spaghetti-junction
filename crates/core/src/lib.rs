@@ -33,8 +33,13 @@ pub fn generate(roads: usize, seed: u64, density: f64) -> Result<Interchange, St
     if !(0.0..=1.0).contains(&density) {
         return Err(format!("density must be from 0 to 1, got {density}"));
     }
-    let (mut network, choice) = grow::grow(roads, seed, density)?;
-    let heights = heights::Heights::new(&network, &choice);
+    let (network, choice) = grow::grow(roads, seed, density)?;
+    finish(network, &choice, seed)
+}
+
+/// Settle the heights, and check everything.
+pub fn finish(mut network: network::Network, choice: &heights::Choice, seed: u64) -> Result<Interchange, String> {
+    let heights = heights::Heights::new(&network, choice);
     network.set_over(&choice.over);
     let layout = layout::Layout::new(&network, &heights, seed);
     let report = check::check(&layout);

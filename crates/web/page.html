@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spaghetti Junction</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{color-scheme:dark;--sign:#00594a;--deep:#003f35;--ink:#fff;--soft:#cfe6df;--yel:#ffd23f}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:#7f9f60;color:var(--ink);font:16px/1.45 Overpass,Interstate,"Helvetica Neue",Arial,sans-serif;display:grid;grid-template-columns:320px minmax(0,1fr)}
+aside{background:var(--sign);padding:14px;height:100vh;position:sticky;top:0;overflow-y:auto}
+.sign{border:3px solid #fff;border-radius:16px;padding:18px 16px;min-height:100%;display:flex;flex-direction:column;gap:18px}
+h1{font-size:34px;line-height:1.05;margin:0}
+p{margin:0}
+form,fieldset{display:grid;gap:14px;border:0;margin:0;padding:0}
+label,.name{display:flex;justify-content:space-between;font-weight:600}
+input[type=range]{width:100%;height:32px;accent-color:var(--yel);margin:0}
+input[type=number],input[type=text]{width:100%;height:44px;font:inherit;color:#fff;background:var(--deep);border:2px solid var(--soft);border-radius:8px;padding:0 10px}
+.row{display:flex;gap:8px}
+button{min-height:44px;font:inherit;font-weight:600;color:#fff;background:transparent;border:2px solid #fff;border-radius:8px;padding:0 14px;cursor:pointer;flex:1}
+button.main{background:var(--yel);border-color:var(--yel);color:#1c1c1c}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+.check{justify-content:flex-start;gap:10px;align-items:center;min-height:32px}
+.check input{width:20px;height:20px;accent-color:var(--yel)}
+progress{width:100%;height:10px;accent-color:var(--yel)}
+#status{color:var(--soft);min-height:2.9em}
+main{position:relative;height:100vh}
+#view{height:100%;overflow:auto;display:grid}
+#map{position:relative;margin:auto;aspect-ratio:1;width:calc(min(100vh,100vw - 320px)*var(--zoom,1))}
+#map img{position:absolute;inset:0;width:100%;height:100%}
+.zoom{position:absolute;right:16px;bottom:16px;display:flex;gap:8px}
+.zoom button{background:var(--sign);width:44px;padding:0;font-size:22px;flex:none}
+@media(max-width:760px){body{display:block}aside{height:auto;position:static}main{height:100vw}#map{width:calc(100vw*var(--zoom,1))}}
+</style>
+</head>
+<body>
+<aside><div class="sign">
+  <h1>Spaghetti Junction</h1>
+  <p>Every road reaches every other road. No lights, no roundabouts, no weaving.</p>
+  <form id="form">
+    <div><label for="roads">Roads <output id="roadsOut"></output></label><input id="roads" type="range" min="3" max="12" value="6"></div>
+    <div><label for="density">Density <output id="densityOut"></output></label><input id="density" type="range" min="0" max="100" step="5" value="50"></div>
+    <div><label for="seed">Seed</label><input id="seed" type="number" min="0" max="4294967295" step="1" value="42" required></div>
+    <div class="row"><button class="main">Grow it</button><button type="button" id="random">Random</button></div>
+  </form>
+  <div><p id="status" role="status"></p><progress id="bar" max="1" value="0"></progress></div>
+  <fieldset id="tools" disabled>
+    <div><label for="step">Replay <output id="stepOut"></output></label><input id="step" type="range" min="0" max="1" value="1"></div>
+    <div class="row"><button type="button" id="play">Play</button></div>
+    <label class="check"><input id="route" type="checkbox"> Color by route</label>
+    <div class="row"><button type="button" id="save">Save SVG</button><button type="button" id="share">Copy link</button></div>
+  </fieldset>
+  <input id="link" type="text" readonly hidden aria-label="Link to this interchange">
+</div></aside>
+<main>
+  <div id="view" tabindex="0" aria-label="Map"><div id="map"><img id="ground" alt="" hidden><img id="over" alt="The interchange from above" hidden></div></div>
+  <div class="zoom"><button type="button" id="out" aria-label="Zoom out">−</button><button type="button" id="in" aria-label="Zoom in">+</button></div>
+</main>
+<script id="worker" type="text/plain">
+// One of eight, each growing its own version of the interchange. All the work is counted, not
+// timed, so a link gives the same picture on every computer.
+let x, total, k, used = 0, goal = 0, count = 0;
+const CHUNKS = 60;
+const text = n => new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.text(), n));
+function grow() {
+  if (used >= goal) return postMessage({ type: 'rest', k });
+  const score = x.advance(total / CHUNKS);
+  postMessage({ type: 'grown', k, score, part: ++used / CHUNKS });
+  setTimeout(grow);
+}
+onmessage = ({ data: d }) => {
+  if (d.type === 'start') {
+    x = new WebAssembly.Instance(d.module, {}).exports;
+    k = d.k;
+    total = x.start(d.roads, d.seed, d.density, k);
+    goal = CHUNKS;
+    grow();
+  } else if (d.type === 'more') {
+    goal += 8;
+    grow();
+  } else if (d.type === 'take') {
+    count = x.take();
+    postMessage({ type: 'taken', k, count, last: d.last, ground: count ? text(x.draw(1, count, 0)) : '', over: count ? text(x.draw(2, count, d.route)) : '' });
+  } else if (d.type === 'draw') {
+    postMessage({ type: 'drawn', k, over: text(x.draw(2, d.count, d.route)) });
+  } else if (d.type === 'save') {
+    postMessage({ type: 'saved', k, all: text(x.draw(0, count, d.route)) });
+  }
+};
+</script>
+<script>
+const WASM = '@WASM@';
+const $ = id => document.getElementById(id);
+const TEAM = 8, EXTRA_ROUNDS = 14;
+const workerUrl = URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' }));
+const ready = WebAssembly.compile(Uint8Array.from(atob(WASM), c => c.charCodeAt(0)));
+let team = [], job = null, zoom = 1, playing = false;
+
+function labels() {
+  $('roadsOut').textContent = $('roads').value;
+  $('densityOut').textContent = $('density').value + '%';
+}
+const hash = () => `#r${$('roads').value}-s${$('seed').value}-d${$('density').value}`;
+function readHash() {
+  const m = /^#r(\d+)-s(\d+)-d(\d+)$/.exec(location.hash);
+  if (!m) return;
+  $('roads').value = m[1];
+  $('seed').value = Math.min(+m[2], 4294967295);
+  $('density').value = m[3];
+}
+
+async function start() {
+  labels();
+  stopPlay();
+  team.forEach(w => w.terminate());
+  team = [];
+  $('tools').disabled = true;
+  $('link').hidden = true;
+  $('bar').hidden = false;
+  $('bar').value = 0;
+  $('status').textContent = 'Growing eight versions…';
+  const me = job = { scores: Array(TEAM).fill(Infinity), parts: Array(TEAM).fill(0), resting: 0, round: 0, shown: Infinity, shownAt: 0, asking: false, final: false, order: [], drawing: false, began: performance.now() };
+  const settings = { type: 'start', roads: +$('roads').value, seed: +$('seed').value, density: $('density').value / 100 };
+  me.name = `spaghetti-${settings.roads}-roads-seed-${settings.seed}.svg`;
+  let module;
+  try { module = await ready; } catch (e) { return fail('This browser could not load the generator.'); }
+  if (me !== job) return;
+  team = me.scores.map((_, k) => {
+    const w = new Worker(workerUrl);
+    w.onmessage = e => { if (me === job) heard(e.data); };
+    w.onerror = () => { if (me === job) fail('Something went wrong while growing this one. Try another seed.'); };
+    w.postMessage({ ...settings, module, k });
+    return w;
+  });
+}
+function fail(message) {
+  team.forEach(w => w.terminate());
+  team = [];
+  $('status').textContent = message;
+  $('bar').hidden = true;
+}
+
+function heard(d) {
+  const j = job;
+  if (d.type === 'grown') {
+    j.scores[d.k] = d.score;
+    j.parts[d.k] = Math.min(1, d.part);
+    $('bar').value = j.parts.reduce((a, b) => a + b) / TEAM;
+    // Show the first that works, and now and then a much better one.
+    if (!j.asking && !j.final && d.score < 0.9 * j.shown && performance.now() - j.shownAt > 3000) {
+      j.asking = true;
+      team[d.k].postMessage({ type: 'take', route: +$('route').checked });
+      j.pending = d.score;
+    }
+  } else if (d.type === 'rest') {
+    if (++j.resting === TEAM) {
+      j.final = true;
+      j.order = j.scores.map((s, k) => [s, k]).filter(a => a[0] < Infinity).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(a => a[1]);
+      tryNext();
+    }
+  } else if (d.type === 'taken') {
+    if (!d.last) j.asking = false;
+    if (d.last && !d.count) return tryNext();
+    // A preview that arrives after the final picture was chosen is out of date.
+    if (!d.count || j.final && !d.last) return;
+    if (!d.last) { j.shown = j.pending; j.shownAt = performance.now(); }
+    show('ground', d.ground);
+    show('over', d.over);
+    if (d.last) finish(d);
+    else $('status').textContent = 'Here is an early version. Still improving it…';
+  } else if (d.type === 'drawn') {
+    show('over', d.over).then(() => {
+      if (j !== job) return;
+      j.drawing = false;
+      if (j.wanted) redraw();
+      else if (playing) setTimeout(playOn, 90);
+    });
+  } else if (d.type === 'saved') {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([d.all], { type: 'image/svg+xml' }));
+    a.download = j.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+}
+function tryNext() {
+  const j = job;
+  if (j.order.length) {
+    j.winner = j.order.shift();
+    team[j.winner].postMessage({ type: 'take', last: true, route: +$('route').checked });
+  } else if (j.round++ < EXTRA_ROUNDS) {
+    $('status').textContent = 'This is a tricky one. Trying harder…';
+    j.resting = 0;
+    j.final = false;
+    team.forEach(w => w.postMessage({ type: 'more' }));
+  } else {
+    fail('No way was found to connect these roads. Try another seed.');
+  }
+}
+function finish(d) {
+  const j = job;
+  team.forEach((w, k) => { if (k !== j.winner) w.terminate(); });
+  j.count = d.count;
+  $('step').max = $('step').value = d.count;
+  $('stepOut').textContent = `${d.count} of ${d.count}`;
+  $('bar').hidden = true;
+  $('tools').disabled = false;
+  $('status').textContent = `All ${d.count} connections made in ${Math.round((performance.now() - j.began) / 1000)} seconds.`;
+}
+
+// Swap a picture only once it is ready, so that nothing flickers.
+const turn = { ground: 0, over: 0 };
+async function show(id, svg) {
+  const mine = ++turn[id], url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  const next = new Image();
+  next.src = url;
+  try { await next.decode(); } catch (e) {}
+  if (mine !== turn[id]) return URL.revokeObjectURL(url);
+  const old = $(id);
+  next.id = id;
+  next.alt = old.alt;
+  old.replaceWith(next);
+  if (old.src) URL.revokeObjectURL(old.src);
+}
+function redraw() {
+  const j = job;
+  if (!j || j.count === undefined) return;
+  $('stepOut').textContent = `${$('step').value} of ${j.count}`;
+  j.wanted = j.drawing;
+  if (j.drawing) return;
+  j.drawing = true;
+  team[j.winner].postMessage({ type: 'draw', count: +$('step').value, route: +$('route').checked });
+}
+function stopPlay() {
+  playing = false;
+  $('play').textContent = 'Play';
+}
+function playOn() {
+  if (!playing) return;
+  if (+$('step').value >= +$('step').max) return stopPlay();
+  $('step').value = +$('step').value + 1;
+  redraw();
+}
+
+$('roads').oninput = $('density').oninput = labels;
+function go() {
+  if (location.hash === hash()) start();
+  else location.hash = hash();
+}
+$('form').onsubmit = e => { e.preventDefault(); $('seed').value = Math.floor(+$('seed').value); go(); };
+$('random').onclick = () => { $('seed').value = Math.floor(Math.random() * 100000); go(); };
+onhashchange = () => { readHash(); start(); };
+$('step').oninput = () => { stopPlay(); redraw(); };
+$('route').onchange = redraw;
+$('play').onclick = () => {
+  if (playing) return stopPlay();
+  playing = true;
+  $('play').textContent = 'Pause';
+  if (+$('step').value >= +$('step').max) $('step').value = 0;
+  if (!job.drawing) playOn();
+};
+$('save').onclick = () => team[job.winner].postMessage({ type: 'save', route: +$('route').checked });
+$('share').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(location.href);
+    $('share').textContent = 'Copied';
+    setTimeout(() => $('share').textContent = 'Copy link', 1500);
+  } catch (e) {
+    $('link').value = location.href;
+    $('link').hidden = false;
+    $('link').select();
+  }
+};
+function scale(by) {
+  const v = $('view'), old = zoom;
+  zoom = Math.min(6, Math.max(1, zoom * by));
+  const cx = v.scrollLeft + v.clientWidth / 2, cy = v.scrollTop + v.clientHeight / 2;
+  $('map').style.setProperty('--zoom', zoom);
+  v.scrollTo(cx * zoom / old - v.clientWidth / 2, cy * zoom / old - v.clientHeight / 2);
+}
+$('in').onclick = () => scale(1.5);
+$('out').onclick = () => scale(1 / 1.5);
+
+readHash();
+if (location.hash !== hash()) history.replaceState(null, '', hash());
+start();
+</script>
+</body>
+</html>

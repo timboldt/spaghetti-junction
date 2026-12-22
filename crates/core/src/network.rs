@@ -215,6 +215,15 @@ impl Network {
         self.strands.push(strand);
     }
 
+    /// The network as it was when only the first `count` strands had been laid.
+    pub fn first(&self, count: usize) -> Network {
+        let mut net = self.clone();
+        net.strands.truncate(count);
+        net.strands.iter_mut().for_each(|s| s.events.retain(|e| e.child < count));
+        net.crossings.retain(|c| c.upper.max(c.lower) < count);
+        net
+    }
+
     /// Swap the crossings where the later strand goes under.
     pub fn set_over(&mut self, over: &[bool]) {
         for (c, _) in self.crossings.iter_mut().zip(over).filter(|(_, over)| !**over) {

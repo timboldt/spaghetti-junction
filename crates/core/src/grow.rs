@@ -346,6 +346,34 @@ pub fn grow_serial(n: usize, seed: u64, density: f64) -> Result<(f64, Network, C
     grow_with(n, seed, density, run_serial, f64::INFINITY)
 }
 
+/// One growth by itself, for callers that run several side by side in their own way.
+pub struct Solo(Growth<'static>);
+
+impl Solo {
+    /// Growth number `k` of the usual team. Keeps its plan in memory for good.
+    pub fn new(n: usize, seed: u64, density: f64, k: u64) -> Solo {
+        Solo(Growth::new(Box::leak(Box::new(plan(n, seed, density))), seed, k))
+    }
+
+    /// Work for one picture, in the units of `advance`.
+    pub fn effort(n: usize) -> u64 {
+        let (first, more) = effort(n);
+        first + POLISH as u64 * more
+    }
+
+    /// Carry on for this much work. Returns how bad the picture is, once there is one with
+    /// bridges that can be built.
+    pub fn advance(&mut self, effort: u64) -> Option<f64> {
+        self.0.advance(effort);
+        (self.0.score.0 < NO_CLIMB).then_some(self.0.score.0)
+    }
+
+    pub fn picture(&self) -> Option<(Network, Choice)> {
+        let choice = (self.0.score.0 < NO_CLIMB).then(|| choose(&self.0.net, 0, STUDY))?;
+        choice.failed.is_empty().then(|| (self.0.net.clone(), choice))
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 struct Clock(std::time::Instant);
 #[cfg(not(target_arch = "wasm32"))]

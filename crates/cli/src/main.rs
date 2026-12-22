@@ -60,12 +60,12 @@ fn main() -> ExitCode {
     if args.stats {
         let r = &ic.report;
         println!(
-            "seed {} edges {} min radius {:.0} ft, {} crossings, shallowest {:.0} degrees",
-            args.seed, ic.layout.graph.edges.len(), r.min_radius, r.crossings, r.min_crossing
+            "seed {} edges {} min radius {:.0} ft, {} crossings, shallowest {:.0} degrees, up to {:.0} ft high, slopes to {:.1}%, {:.1} ft under bridges",
+            args.seed, ic.layout.graph.edges.len(), r.min_radius, r.crossings, r.min_crossing, r.top, 100.0 * r.max_grade, r.min_clear
         );
     }
     let files = [
-        (args.svg, svg(&ic.network, args.seed, args.color)),
+        (args.svg, svg(&ic.network, &ic.heights, args.seed, args.color)),
         (args.json, ic.layout.to_json()),
     ];
     for (path, text) in files {

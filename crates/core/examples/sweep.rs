@@ -1,7 +1,7 @@
 //! Route many seeds and summarize: `sweep ROADS FIRST COUNT [DENSITY]`. Seeds run in parallel, each
 //! on one thread, so the time shown is CPU time for a whole picture.
 
-use interchange_core::{check::check, grow::grow_serial, layout::Layout};
+use interchange_core::{check::check, grow::grow_serial, heights::Heights, layout::Layout};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::Instant;
 
@@ -23,8 +23,8 @@ fn main() {
                             return out;
                         }
                         let t = Instant::now();
-                        let r = grow_serial(roads, seed, density).and_then(|(cost, net)| {
-                            let r = check(&Layout::new(&net, seed));
+                        let r = grow_serial(roads, seed, density).and_then(|(cost, net, choice)| {
+                            let r = check(&Layout::new(&net, &Heights::new(&net, &choice), seed));
                             if r.problems.is_empty() { 
                                 let d = net.detours();
                                 let n = d.len() as f64;

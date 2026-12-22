@@ -43,17 +43,21 @@ def check(path):
         for a, b, c in zip(P, P[1:], P[2:]):
             t = abs(wrap(head(b, c) - head(a, b)))
             if t and (math.dist(a, b) + math.dist(b, c)) / 2 / t < 150: bad.append(f"radius on {e['id']}"); break
+        Z = e["heights"]
+        if len(Z) != len(P) or min(Z) < 0: bad.append(f"heights of {e['id']}")
+        elif any(abs(z - y) > 0.065 * d for y, z, d in zip(Z, Z[1:], g)): bad.append(f"slope on {e['id']}")
         for n, p in ((e["from"], P[0]), (e["to"], P[-1])):
             if math.dist(p, (N[n]["x"], N[n]["y"])) > 40: bad.append(f"end of {e['id']}")
     for i in N:
         for a in inn[i]:
             for b in out[i]:
                 if abs(wrap(head(*a["points"][-2:]) - head(*b["points"][:2]))) > math.radians(10): bad.append(f"joint at {i}")
+                if abs(a["heights"][-1] - b["heights"][0]) > 0.5: bad.append(f"step at {i}")
     for x, a in enumerate(E):
         for b in E[x + 1:]:
-            sh = [(N[i]["x"], N[i]["y"]) for i in {a["from"], a["to"]} & {b["from"], b["to"]}]
+            sh = [(N[k]["x"], N[k]["y"]) for k in {a["from"], a["to"]} & {b["from"], b["to"]}]
             A, B = a["points"], b["points"]; cross, near = [], []
-            for p, p2 in zip(A, A[1:]):
+            for i, (p, p2) in enumerate(zip(A, A[1:])):
                 j = 0
                 while j + 1 < len(B):
                     q, q2 = B[j], B[j + 1]; gap = math.dist(p, q)
@@ -67,6 +71,8 @@ def check(path):
                     if 0 <= t <= 1 and 0 <= u <= 1 and not any(math.dist(p, n) < 15 for n in sh):
                         ang = abs(wrap(head(p, p2) - head(q, q2))); ang = math.degrees(min(ang, math.pi - ang))
                         cross.append(p)
+                        up = abs(a["heights"][i] - b["heights"][j - 1])
+                        if up < 20: bad.append(f"edges {a['id']},{b['id']} cross only {up:.0f} ft apart")
                         if ang < 20: bad.append(f"edges {a['id']},{b['id']} cross at {ang:.0f} degrees")
             if any(all(math.dist(p, c) > 45 for c in cross) for p in near): bad.append(f"edges {a['id']},{b['id']} too close")
     return path, bad

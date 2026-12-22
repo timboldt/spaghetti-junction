@@ -16,14 +16,14 @@ cargo check -p web --target wasm32-unknown-unknown   # web crate is a stub for n
 
 - `crates/core` does the work, `crates/cli` is the command line and `crates/web` is a stub.
 - Any road count from 3 to 12 works. On an 8-core Mac a picture takes about 2 s for 3 roads, 5 s for 4,
-  14 to 19 s for 5 to 8 and 28 s for 12, using all cores.
+  15 to 20 s for 5 to 8 and 30 to 45 s for 12, using all cores.
 - `--density` runs from 0, spread out, to 1, a dense tangle. The default is 0.5. It shrinks the page while curves
   keep their size, and draws ramps toward the middle. It has less effect above 8 roads, where there is less
   room to give up, and dense pictures take a little longer.
 - `crates/shots.sh 4 1 2 3` renders 4-road seeds 1, 2 and 3 to PNG files in `target/out`. Build `cli` first.
 - Exit code 0 on success, 2 if a seed can't be routed, with the reason on stderr.
-- `PLAN.md` describes the approach and the JSON format. Steps 1 to 4 are done. Realistic bridge heights and
-  the web page are still to come.
+- `PLAN.md` describes the approach and the JSON format. Steps 1 to 5 are done. The web page is
+  still to come.
 - `cargo run --release -p interchange-core --example sweep -- 8 1 20` routes 8-road seeds 1 to 20 and
   prints success rate, cost, trip lengths and bend changes. `python3 crates/check_json.py FILE...` is an
   independent check of the JSON.
@@ -38,6 +38,11 @@ cargo check -p web --target wasm32-unknown-unknown   # web crate is a stub for n
 3. **Improvement**: the worst ramps, alone or with a few neighbors, are torn out and rerouted, and only
    changes that make the whole picture better are kept. Eight growths run side by side, and copies of
    the leaders replace those that fall behind.
+
+4. **Bridges** (`heights.rs`): every road gets a height in feet, with slopes of at most 6%, at least 21 ft
+   between roads that cross, and ramps level with the road they leave or join. Over or under is chosen one
+   crossing at a time, and a crossing that doesn't fit is moved to the front of the line for the next try.
+   Ramps that leave no room for workable heights are the first to be rerouted.
 
 Effort is counted in map lookups, not seconds, so a seed always gives the same bytes. The one exception
 is a safety net: after 42 s the program settles for the best finished picture. That should only happen

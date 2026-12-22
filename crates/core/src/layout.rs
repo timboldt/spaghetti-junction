@@ -1,6 +1,7 @@
 //! The finished interchange as nodes and edges, exactly as written to JSON.
 
 use crate::graph::*;
+use crate::heights::Heights;
 use crate::network::{End, Network};
 use std::fmt::Write;
 
@@ -12,6 +13,8 @@ pub struct Layout {
     pub node_at: Vec<(f64, f64)>,
     /// Per edge: the driven centerline, rounded to 0.001 ft.
     pub points: Vec<Vec<(f64, f64)>>,
+    /// Per edge: feet above the ground at each of its points.
+    pub heights: Vec<Vec<f64>>,
 }
 
 fn round(v: f64) -> f64 {
@@ -19,11 +22,12 @@ fn round(v: f64) -> f64 {
 }
 
 impl Layout {
-    pub fn new(net: &Network, seed: u64) -> Layout {
+    pub fn new(net: &Network, tall: &Heights, seed: u64) -> Layout {
         let roads = net.plan.roads.len();
         let mut g = Graph { movements: all_movements(roads), ..Default::default() };
         let mut node_at = Vec::new();
         let mut points = Vec::new();
+        let mut heights = Vec::new();
         // Nodes first: an edge may lead to a strand that comes later.
         let mut nodes: Vec<Vec<(f64, NodeId)>> = Vec::new();
         for st in &net.strands {
@@ -55,10 +59,13 @@ impl Layout {
             }
             for w in stops.windows(2) {
                 g.edge(w[0].1, w[1].1, w[0].2, w[1].2);
-                points.push(st.curve.span(w[0].0, w[1].0, 12.0).iter().map(|p| (round(p.x), round(p.y))).collect());
+                let pts: Vec<_> = st.curve.span(w[0].0, w[1].0, 12.0).iter().map(|p| (round(p.x), round(p.y))).collect();
+                let part = (w[1].0 - w[0].0) / (pts.len() - 1) as f64;
+                heights.push((0..pts.len()).map(|k| round(tall.at(i, w[0].0 + k as f64 * part))).collect());
+                points.push(pts);
             }
         }
-        Layout { roads, seed, graph: g, node_at, points }
+        Layout { roads, seed, graph: g, node_at, points, heights }
     }
 
     pub fn to_json(&self) -> String {
@@ -84,6 +91,10 @@ impl Layout {
             .unwrap();
             for (j, (x, y)) in pts.iter().enumerate() {
                 write!(o, "{}[{x},{y}]", if j > 0 { "," } else { "" }).unwrap();
+            }
+            o.push_str("],\"heights\":[");
+            for (j, z) in self.heights[i].iter().enumerate() {
+                write!(o, "{}{z}", if j > 0 { "," } else { "" }).unwrap();
             }
             o.push_str("]}");
         }

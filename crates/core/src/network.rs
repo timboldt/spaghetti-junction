@@ -9,7 +9,7 @@ use crate::place::{Plan, CARRIAGEWAY_OFFSET};
 
 pub const LANE: f64 = 12.0;
 /// Half the pavement width of a one-lane ramp.
-pub const RAMP_PAVED: f64 = 10.0;
+pub const RAMP_PAVED: f64 = 13.0;
 /// A branch eases away from its parent over this length ...
 pub const PEEL: f64 = 240.0;
 /// ... reaching this radius (relative to the parent) at the end of it.
@@ -55,7 +55,8 @@ pub struct Strand {
     pub after: f64,
 }
 
-/// Two strands crossing: the later one, how far along each, and where.
+/// Two strands crossing, how far along each, and where. While the network grows, `upper` is
+/// just the later one; `set_over` puts the one that really goes over there.
 #[derive(Clone, Copy, Debug)]
 pub struct Crossing {
     pub upper: usize,
@@ -212,6 +213,13 @@ impl Network {
             }
         }
         self.strands.push(strand);
+    }
+
+    /// Swap the crossings where the later strand goes under.
+    pub fn set_over(&mut self, over: &[bool]) {
+        for (c, _) in self.crossings.iter_mut().zip(over).filter(|(_, over)| !**over) {
+            (c.upper, c.lower, c.s_upper, c.s_lower) = (c.lower, c.upper, c.s_lower, c.s_upper);
+        }
     }
 
     /// Trip length over straight-line distance, for the trip each ramp was built for.

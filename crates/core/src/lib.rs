@@ -4,6 +4,7 @@ pub mod check;
 pub mod curve;
 pub mod graph;
 pub mod grow;
+pub mod heights;
 pub mod layout;
 pub mod network;
 pub mod place;
@@ -14,6 +15,7 @@ pub mod validator;
 
 pub struct Interchange {
     pub network: network::Network,
+    pub heights: heights::Heights,
     pub layout: layout::Layout,
     pub report: check::Report,
 }
@@ -31,11 +33,13 @@ pub fn generate(roads: usize, seed: u64, density: f64) -> Result<Interchange, St
     if !(0.0..=1.0).contains(&density) {
         return Err(format!("density must be from 0 to 1, got {density}"));
     }
-    let network = grow::grow(roads, seed, density)?;
-    let layout = layout::Layout::new(&network, seed);
+    let (mut network, choice) = grow::grow(roads, seed, density)?;
+    let heights = heights::Heights::new(&network, &choice);
+    network.set_over(&choice.over);
+    let layout = layout::Layout::new(&network, &heights, seed);
     let report = check::check(&layout);
     if !report.problems.is_empty() {
         return Err(format!("the result breaks the rules: {}", report.problems.join("; ")));
     }
-    Ok(Interchange { network, layout, report })
+    Ok(Interchange { network, heights, layout, report })
 }

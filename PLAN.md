@@ -18,7 +18,7 @@
 2. Through freeways and road placement, with proper lanes, medians and tapers.
 3. Ramp search and growth for 3–4 roads. **Stop here for you to judge the look** before I go further.
 4. Scale to 8 roads, add rerouting, then try 12, where crowding is the main risk.
-5. Bridge heights: consistent over/under, limited slopes, no bridge on top of a merge. Reroute any ramp that can't comply.
+5. Bridge heights: consistent over/under, limited slopes, no bridge on top of a merge. Reroute any ramp that can't comply. Along with this, wider ramps and bolder bridges. **Stop here for you to judge the look.**
 6. Web page: seed, road count, shareable link, SVG export, and a slider that replays the growth step by step.
 7. Rewrite the README and delete the TypeScript version (it stays in git history).
 
@@ -34,6 +34,7 @@
 - Node: `{"id","kind","x","y","road","side"}`. `kind` is `source`, `sink`, `diverge` or `merge`. `road` (0 to N-1) is for sources and sinks. `side` (`L` or `R`, looking along travel) is for diverges and merges.
 - Each road has one source and one sink. A diverge is 1-in/2-out and a merge is 2-in/1-out.
 - Edge: `{"id","from","to","branch_at_from","branch_at_to","points":[[x,y],...]}`. Exactly one edge out of a diverge, and one into a merge, is the branch.
+- Each edge also has `"heights"`: feet above the ground at each of its points. Slopes stay under 6.5%, and roads that cross are at least 20 ft apart, surface to surface.
 - `points` is the driven centerline in travel order, 5 to 20 ft apart, to at least 0.01 ft. It starts and ends within 40 ft of its nodes, so lanes can sit beside each other. Headings of joining edges match within 10 degrees.
 - Paths may cross at 20 degrees or more. Paths may not run within 12 ft of each other, except within 400 ft of a node they share.
 

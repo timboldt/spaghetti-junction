@@ -1,9 +1,11 @@
 //! Grow the interchange: freeways first, then one connection at a time. A ramp that finds no
 //! room may tear out others, which are then routed again. Once everything is connected, the
-//! ugliest ramps are torn out and rerouted, and changes that help are kept.
+//! ugliest ramps are torn out and rerouted, and changes that help are kept. Ramps in the way of
+//! a workable set of bridge heights count as the ugliest of all.
 
 use crate::curve::wrap;
 use crate::graph::{all_movements, Side};
+use crate::heights::{choose, Choice};
 use crate::network::{Crossing, End, Network};
 use crate::place::{plan, Plan};
 use crate::rng::Rng;
@@ -23,7 +25,7 @@ fn effort(roads: usize) -> (u64, u64) {
     }
 }
 /// Most rounds after the first ...
-const ROUNDS: usize = 10;
+const ROUNDS: usize = 14;
 /// ... of which this many, at most, once there is a finished picture to improve.
 const POLISH: usize = 6;
 /// A safety net for very slow machines only: settle for what is finished after this long.
@@ -31,6 +33,12 @@ const POLISH: usize = 6;
 const PATIENCE: f64 = 42.0;
 
 type Trip = (usize, usize);
+
+/// The price of a crossing with no room to climb over. Far more than any ugliness.
+const NO_CLIMB: f64 = 1e8;
+/// How hard to look for workable bridge heights: after each change, and at the end.
+const GLANCE: usize = 50;
+const STUDY: usize = 300;
 
 /// The price of tearing out a ramp, the first time.
 const TEAR: f64 = 1500.0;
@@ -197,7 +205,7 @@ impl Growth<'_> {
         let until = self.work + effort;
         while !self.todo.is_empty() {
             match self.route(f64::INFINITY, until) {
-                Ok(()) => self.score = self.evaluate(),
+                Ok(()) => self.score = self.judge(),
                 Err(Halt::Tired) => return,
                 Err(_) => self.restart(),
             }
@@ -220,6 +228,8 @@ impl Growth<'_> {
             self.work += 1000;
             return;
         };
+        // Until the bridges can be built, looks come second.
+        let broken = self.score.0 >= NO_CLIMB;
         let mut trial = self.clone();
         let mut out = vec![i];
         // Often the way is blocked by a neighbor, so move a few together.
@@ -238,7 +248,7 @@ impl Growth<'_> {
         let n = self.plan.roads.len();
         trial.todo.clear();
         for st in trial.net.remove(&out) {
-            trial.limits[st.origin * n + st.dest] = st.cost * 1.25 + 500.0;
+            trial.limits[st.origin * n + st.dest] = if broken { st.cost * 2.0 + 3000.0 } else { st.cost * 1.25 + 500.0 };
             trial.todo.push((st.origin, st.dest));
         }
         trial.todo.sort_by(|a, b| self.rank(*b).total_cmp(&self.rank(*a)));
@@ -246,14 +256,16 @@ impl Growth<'_> {
             let (j, last) = ((self.rng.unit() * trial.todo.len() as f64) as usize, trial.todo.len() - 1);
             trial.todo.swap(j, last);
         }
-        trial.tears = if self.rng.unit() < 0.3 { 2 } else { 0 };
-        let better = trial.route(self.score.0, until).is_ok();
-        self.work = trial.work.max(self.work + 1);
-        self.rng = trial.rng.clone();
-        if better {
-            self.net = trial.net;
-            self.score = self.evaluate();
+        trial.tears = if self.rng.unit() < if broken { 0.6 } else { 0.3 } { 2 } else { 0 };
+        if trial.route(self.score.0, until).is_ok() {
+            trial.score = trial.judge();
+            if trial.score.0 < self.score.0 {
+                self.net = trial.net;
+                self.score = trial.score;
+            }
         }
+        self.work = trial.work.max(self.work + 1);
+        self.rng = trial.rng;
     }
 
     /// The price of each strand's shape and position, bridges aside.
@@ -287,6 +299,25 @@ impl Growth<'_> {
         cost
     }
 
+    /// `evaluate`, and whether the bridges can be built.
+    fn judge(&mut self) -> (f64, Vec<f64>) {
+        let (mut total, mut share) = self.evaluate();
+        let choice = choose(&self.net, 0, GLANCE);
+        self.work += choice.work;
+        for &c in &choice.failed {
+            let c = self.net.crossings[c];
+            total += NO_CLIMB;
+            // Any ramp close by may be the one that leaves no room.
+            for d in self.net.crossings.iter().filter(|d| (c.x - d.x).hypot(c.y - d.y) < 500.0) {
+                let blame = if (d.upper, d.lower) == (c.upper, c.lower) { 1e5 } else { 2e4 };
+                for i in [d.upper, d.lower] {
+                    share[i] += if self.net.strands[i].lanes > 1 { 0.0 } else { blame };
+                }
+            }
+        }
+        (total, share)
+    }
+
     /// How bad the whole picture is, and each strand's share.
     fn evaluate(&self) -> (f64, Vec<f64>) {
         let net = &self.net;
@@ -305,13 +336,13 @@ impl Growth<'_> {
     }
 }
 
-/// Best of all growths, or the connections that couldn't be made.
-pub fn grow(n: usize, seed: u64, density: f64) -> Result<Network, String> {
-    grow_with(n, seed, density, run_parallel, PATIENCE).map(|b| b.1)
+/// Best of all growths and its bridges, or what couldn't be built.
+pub fn grow(n: usize, seed: u64, density: f64) -> Result<(Network, Choice), String> {
+    grow_with(n, seed, density, run_parallel, PATIENCE).map(|b| (b.1, b.2))
 }
 
 /// The same as `grow` on a single thread and with no time limit, with the cost.
-pub fn grow_serial(n: usize, seed: u64, density: f64) -> Result<(f64, Network), String> {
+pub fn grow_serial(n: usize, seed: u64, density: f64) -> Result<(f64, Network, Choice), String> {
     grow_with(n, seed, density, run_serial, f64::INFINITY)
 }
 
@@ -342,7 +373,7 @@ impl Clock {
 
 type Runner = fn(&mut [Growth], u64);
 
-fn grow_with(n: usize, seed: u64, density: f64, run: Runner, patience: f64) -> Result<(f64, Network), String> {
+fn grow_with(n: usize, seed: u64, density: f64, run: Runner, patience: f64) -> Result<(f64, Network, Choice), String> {
     let plan = plan(n, seed, density);
     let mut team: Vec<Growth> = (0..TEAM).map(|k| Growth::new(&plan, seed, k)).collect();
     let (first, more) = effort(n);
@@ -350,7 +381,9 @@ fn grow_with(n: usize, seed: u64, density: f64, run: Runner, patience: f64) -> R
     run(&mut team, first);
     let mut polished = 0;
     for round in 1..=ROUNDS {
-        let done = team.iter().filter(|g| g.score.0.is_finite()).count();
+        // Until one has bridges that can be built they all go on by themselves, since copies of
+        // one that hasn't would share its dead end.
+        let done = team.iter().filter(|g| g.score.0 < NO_CLIMB).count();
         if done > 0 {
             if polished == POLISH || clock.elapsed() > patience {
                 break;
@@ -364,12 +397,23 @@ fn grow_with(n: usize, seed: u64, density: f64, run: Runner, patience: f64) -> R
                 team[i].rng = Rng::new(seed, 1000 * round as u64 + i as u64);
             }
         }
+        if clock.elapsed() > 1.2 * patience {
+            break;
+        }
         run(&mut team, more);
     }
+    let mut cramped = usize::MAX;
     let mut stuck: Vec<Trip> = team.iter().flat_map(|g| g.stuck.iter().chain(g.todo.last()).copied()).collect();
-    let best = team.into_iter().min_by(|a, b| a.score.0.total_cmp(&b.score.0)).expect("a growth");
-    if best.score.0.is_finite() {
-        return Ok((best.score.0, best.net));
+    team.sort_by(|a, b| a.score.0.total_cmp(&b.score.0));
+    for g in team.into_iter().filter(|g| g.score.0.is_finite()) {
+        let choice = choose(&g.net, 0, STUDY);
+        if choice.failed.is_empty() {
+            return Ok((g.score.0, g.net, choice));
+        }
+        cramped = cramped.min(choice.failed.len());
+    }
+    if cramped < usize::MAX {
+        return Err(format!("no room to climb over at {cramped} crossings, in the best of {TEAM} growths"));
     }
     stuck.sort();
     stuck.dedup();

@@ -1,9 +1,11 @@
 //! Draw a network as an aerial-map SVG.
 //!
-//! All pavement goes down first, so splits and merges join without seams. Then each bridge
-//! is a short stretch of the upper road drawn again on top, with a shadow and railings.
+//! Shadows fall on the ground first, longer the higher the road. All pavement goes down next, so
+//! splits and merges join without seams, with concrete edges wherever a road is up on a deck.
+//! Then each bridge is a short stretch of the upper road drawn again on top, lowest first.
 
 use crate::curve::Pose;
+use crate::heights::Heights;
 use crate::network::*;
 use crate::rng::Rng;
 use std::fmt::Write;
@@ -20,7 +22,9 @@ const GRASS: &str = "#7f9c5e";
 const VERGE: &str = "#93ad6e";
 const SHOULDER: &str = "#74777a";
 const ASPHALT: &str = "#4b4e53";
-const CONCRETE: &str = "#d3d0c6";
+const CONCRETE: &str = "#dcd9cf";
+const RAIL: &str = "#8f8d85";
+const SHADE: &str = "#1c2417";
 const WHITE: &str = "#f4f4ee";
 const YELLOW: &str = "#efc75a";
 const ROUTES: [&str; 12] = [
@@ -31,8 +35,16 @@ const ROUTES: [&str; 12] = [
 const SEAM: f64 = 18.0;
 /// Where the solid lines of a ramp and its parent part, measured from the split.
 const NOSE: f64 = 165.0;
+/// Roads higher than this stand on a deck, not on a bank of earth.
+const DECK: f64 = 13.0;
+/// Width of a deck's concrete edge.
+const EDGE: f64 = 4.5;
+/// Shadow offset per foot of height.
+const SUN: (f64, f64) = (0.42, 0.57);
+/// Extra half-width of the lane on a ramp by itself.
+const ROOMY: f64 = 2.0;
 
-pub fn svg(net: &Network, seed: u64, color: ColorMode) -> String {
+pub fn svg(net: &Network, tall: &Heights, seed: u64, color: ColorMode) -> String {
     let page = net.plan.page;
     let mut o = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {page} {page}\" width=\"1400\" height=\"1400\">\n\
@@ -44,6 +56,15 @@ pub fn svg(net: &Network, seed: u64, color: ColorMode) -> String {
     for &(i, a, b) in &whole {
         ribbon(net, i, a, b, 13.0, VERGE, &mut o);
     }
+    o.push_str("<g opacity=\"0.4\">\n");
+    for &(i, a, b) in &whole {
+        shadow(net, tall, i, a, b, &mut o);
+    }
+    o.push_str("</g>\n");
+    let decks: Vec<(usize, f64, f64)> = whole.iter().flat_map(|w| decks(net, tall, w.0)).collect();
+    for &(i, a, b) in &decks {
+        ribbon(net, i, a, b, EDGE, CONCRETE, &mut o);
+    }
     for &(i, a, b) in &whole {
         ribbon(net, i, a, b, 0.0, SHOULDER, &mut o);
     }
@@ -54,44 +75,102 @@ pub fn svg(net: &Network, seed: u64, color: ColorMode) -> String {
         markings(net, i, a, b, &mut o);
     }
 
-    for i in 0..net.strands.len() {
-        for (a, b) in spans(net, i) {
-            o.push_str("<g opacity=\"0.38\" transform=\"translate(9 12)\">");
-            ribbon(net, i, a + 13.0, b - 13.0, 5.0, "#1c2417", &mut o);
-            o.push_str("</g>\n");
-            ribbon(net, i, a, b, 4.0, CONCRETE, &mut o);
-            ribbon(net, i, a, b, 0.5, SHOULDER, &mut o);
-            lanes(net, i, a, b, color, &mut o);
-            markings(net, i, a, b, &mut o);
-        }
+    let mut bridges: Vec<(f64, usize, f64, f64, f64)> = (0..net.strands.len()).flat_map(|i| spans(net, tall, i)).collect();
+    bridges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, i, a, b, drop) in bridges {
+        let (dx, dy) = (SUN.0 * drop, SUN.1 * drop);
+        // Keep the shadow off the road that casts it.
+        let th = net.strands[i].curve.at((a + b) / 2.0).th;
+        let along = (dx * th.cos() + dy * th.sin()).clamp(-0.3 * (b - a), 0.3 * (b - a));
+        write!(o, "<g opacity=\"0.42\" transform=\"translate({dx:.0} {dy:.0})\">").unwrap();
+        ribbon(net, i, a + 11.0 + (-along).max(0.0), b - 11.0 - along.max(0.0), EDGE, SHADE, &mut o);
+        o.push_str("</g>\n");
+        ribbon(net, i, a, b, EDGE + 1.0, RAIL, &mut o);
+        ribbon(net, i, a, b, EDGE, CONCRETE, &mut o);
+        ribbon(net, i, a, b, 0.0, SHOULDER, &mut o);
+        lanes(net, i, a, b, color, &mut o);
+        markings(net, i, a, b, &mut o);
     }
     o.push_str("</g>\n");
-    labels(net, &mut o);
     o.push_str("</svg>\n");
     o
 }
 
-/// Stretches of strand `i` that are bridge deck.
-fn spans(net: &Network, i: usize) -> Vec<(f64, f64)> {
+/// Stretches of strand `i` to draw again over what they cross: (height, strand, from, to, drop
+/// to the nearest road below).
+fn spans(net: &Network, tall: &Heights, i: usize) -> Vec<(f64, usize, f64, f64, f64)> {
     let st = &net.strands[i];
-    let mut w: Vec<(f64, f64)> = net
+    let mut w: Vec<(f64, usize, f64, f64, f64)> = net
         .crossings
         .iter()
         .filter(|c| c.upper == i)
         .map(|c| {
-            let reach = (net.strands[c.lower].half_paved() + 9.0) / c.angle.sin() + st.half_paved() / c.angle.tan();
-            ((c.s_upper - reach).max(0.0), (c.s_upper + reach).min(st.curve.len))
+            let reach = (net.strands[c.lower].half_paved() + 14.0) / c.angle.sin() + st.half_paved() / c.angle.tan();
+            let z = tall.at(i, c.s_upper);
+            (z, i, (c.s_upper - reach).max(0.0), (c.s_upper + reach).min(st.curve.len), z - tall.at(c.lower, c.s_lower))
         })
         .collect();
-    w.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out: Vec<(f64, f64)> = Vec::new();
-    for (a, b) in w {
+    w.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let mut out: Vec<(f64, usize, f64, f64, f64)> = Vec::new();
+    for v in w {
         match out.last_mut() {
-            Some(l) if a < l.1 + 50.0 => l.1 = l.1.max(b),
-            _ => out.push((a, b)),
+            Some(l) if v.2 < l.3 + 40.0 => *l = (l.0.max(v.0), i, l.2, l.3.max(v.3), l.4.min(v.4)),
+            _ => out.push(v),
         }
     }
     out
+}
+
+/// Stretches of strand `i` that are up on a deck.
+fn decks(net: &Network, tall: &Heights, i: usize) -> Vec<(usize, f64, f64)> {
+    let len = net.strands[i].curve.len;
+    let n = (len / 10.0).ceil();
+    let mut out: Vec<(usize, f64, f64)> = Vec::new();
+    for k in 0..n as usize {
+        let (a, b) = (len * k as f64 / n, len * (k + 1) as f64 / n);
+        if tall.at(i, (a + b) / 2.0) > DECK {
+            match out.last_mut() {
+                Some(l) if a - l.2 < 1.0 => l.2 = b,
+                _ => out.push((i, a, b)),
+            }
+        }
+    }
+    out
+}
+
+/// The shadow a stretch of road casts on level ground.
+fn shadow(net: &Network, tall: &Heights, i: usize, a: f64, b: f64, o: &mut String) {
+    let st = &net.strands[i];
+    let n = ((b - a) / 20.0).ceil().max(1.0) as usize;
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for k in 0..=n {
+        let s = a + (b - a) * k as f64 / n as f64;
+        let (p, z) = (st.curve.at(s), tall.at(i, s));
+        let spot = |side: f64| {
+            let half = st.half_paved() + EDGE * (z / DECK).min(1.0) - 1.0;
+            let q = p.offset(side * (half + LANE * aux(st, s, side)));
+            (q.x + SUN.0 * z, q.y + SUN.1 * z)
+        };
+        right.push(spot(1.0));
+        left.push(spot(-1.0));
+    }
+    right.extend(left.into_iter().rev());
+    o.push_str("<path d=\"");
+    path_data(&right, o);
+    writeln!(o, "Z\" fill=\"{SHADE}\"/>").unwrap();
+}
+
+/// Half the width of the lanes at station `s`. A ramp by itself has a roomier lane than it has
+/// beside another road.
+fn half_lanes(st: &Strand, s: f64) -> f64 {
+    if st.lanes > 1 {
+        return st.half_lanes();
+    }
+    let near = |at: f64| (s - at).abs();
+    let joints = [(st.start, 0.0), (st.end, st.curve.len)].into_iter().filter(|e| matches!(e.0, End::Join { .. })).map(|e| near(e.1));
+    let far = st.events.iter().map(|e| near(e.s)).chain(joints).fold(f64::INFINITY, f64::min);
+    let t = ((far - 170.0) / 130.0).clamp(0.0, 1.0);
+    st.half_lanes() + ROOMY * t * t * (3.0 - 2.0 * t)
 }
 
 /// How much of an extra lane is open beside strand `st` at station `s`, from 0 to 1.
@@ -123,17 +202,17 @@ fn ribbon(net: &Network, i: usize, a: f64, b: f64, extra: f64, color: &str, o: &
     let half = net.strands[i].half_paved() + extra;
     // Beside an extra lane the shoulder narrows to match the ramp's.
     let widen = net.strands[i].branch_offset() + RAMP_PAVED - net.strands[i].half_paved();
-    band(net, i, a, b, half, widen, color, o);
+    band(net, i, a, b, &|_| half, widen, color, o);
 }
 
 fn lanes(net: &Network, i: usize, a: f64, b: f64, color: ColorMode, o: &mut String) {
     let st = &net.strands[i];
     let fill = if color == ColorMode::Route && st.lanes == 1 { ROUTES[st.dest % ROUTES.len()] } else { ASPHALT };
-    band(net, i, a, b, st.half_lanes() + 0.5, LANE, fill, o);
+    band(net, i, a, b, &|s| half_lanes(st, s) + 0.5, LANE, fill, o);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn band(net: &Network, i: usize, a: f64, b: f64, half: f64, widen: f64, color: &str, o: &mut String) {
+fn band(net: &Network, i: usize, a: f64, b: f64, half: &dyn Fn(f64) -> f64, widen: f64, color: &str, o: &mut String) {
     let st = &net.strands[i];
     let mut pts = Vec::new();
     // Run off the page rather than stopping dead at its edge.
@@ -149,11 +228,11 @@ fn band(net: &Network, i: usize, a: f64, b: f64, half: f64, widen: f64, color: &
         poses.push((last.0, last.1.drive(0.0, 80.0)));
     }
     for (s, p) in &poses {
-        let q = p.offset(half + widen * aux(st, *s, 1.0));
+        let q = p.offset(half(*s) + widen * aux(st, *s, 1.0));
         pts.push((q.x, q.y));
     }
     for (s, p) in poses.iter().rev() {
-        let q = p.offset(-half - widen * aux(st, *s, -1.0));
+        let q = p.offset(-half(*s) - widen * aux(st, *s, -1.0));
         pts.push((q.x, q.y));
     }
     o.push_str("<path d=\"");
@@ -200,7 +279,7 @@ fn markings(net: &Network, i: usize, a: f64, b: f64, o: &mut String) {
                 || matches!(st.end, End::Join { side: x, .. } if x.sign() != side && st.curve.len - s < NOSE)
         };
         line(color, 1.7, "", &|s| {
-            (!open(s) && !attached(s)).then(|| side * (st.half_lanes() + LANE * aux(st, s, side)))
+            (!open(s) && !attached(s)).then(|| side * (half_lanes(st, s) + LANE * aux(st, s, side)))
         });
         line(WHITE, 1.7, "7 9", &|s| (open(s) || aux(st, s, side) > 0.9).then_some(side * st.half_lanes()));
     }
@@ -286,27 +365,4 @@ fn scenery(net: &Network, seed: u64, o: &mut String) {
         blobs(&|s| s == shade, 0.0, 0.0, 1.0, &format!("fill=\"{color}\""));
     }
     blobs(&|_| true, -0.25, -0.3, 0.5, "fill=\"#86a558\" opacity=\"0.35\"");
-}
-
-fn labels(net: &Network, o: &mut String) {
-    let page = net.plan.page;
-    // The same size on screen whatever the size of the page.
-    let k = page / 4400.0;
-    for (i, r) in net.plan.roads.iter().enumerate() {
-        let p = r.pose.drive(0.0, 190.0 * k).offset(-70.0 - 65.0 * k);
-        let edge = 70.0 * k;
-        let (x, y) = (p.x.clamp(edge, page - edge), p.y.clamp(edge, page - edge));
-        let name = (b'A' + i as u8) as char;
-        writeln!(
-            o,
-            "<circle cx=\"{x:.0}\" cy=\"{y:.0}\" r=\"{:.0}\" fill=\"#1f5a3c\" stroke=\"{WHITE}\" stroke-width=\"{:.0}\"/>\
-             <text x=\"{x:.0}\" y=\"{:.0}\" fill=\"{WHITE}\" font-family=\"Helvetica, Arial, sans-serif\" font-size=\"{:.0}\" \
-             font-weight=\"700\" text-anchor=\"middle\">{name}</text>",
-            50.0 * k,
-            6.0 * k,
-            y + 21.0 * k,
-            60.0 * k
-        )
-        .unwrap();
-    }
 }

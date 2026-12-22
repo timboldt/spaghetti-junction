@@ -95,8 +95,8 @@ struct Limits {
     slant: f64,
     own: f64,
 }
-const SEARCH: Limits = Limits { gap: 13.0, slant: 0.613, own: 1.5 };
-const FINAL: Limits = Limits { gap: 9.0, slant: 0.531, own: 3.0 };
+const SEARCH: Limits = Limits { gap: 10.0, slant: 0.613, own: 1.5 };
+const FINAL: Limits = Limits { gap: 6.0, slant: 0.531, own: 3.0 };
 
 /// The part of the ramp being probed: how far along, and what it is attached to.
 #[derive(Clone, Copy)]

@@ -289,7 +289,8 @@ fn bridges(j: &Junction, all: &[Ribbon], ix: &Index) -> Vec<(usize, usize, usize
     let mut out: Vec<(usize, usize, usize)> = Vec::new();
     for (_, e, a, b) in decks {
         match out.last_mut() {
-            Some(last) if last.0 == e && a <= last.2 => last.2 = last.2.max(b),
+            // A short gap between decks looks broken, so bridge it too.
+            Some(last) if last.0 == e && a <= last.2 + 8 => last.2 = last.2.max(b),
             _ => out.push((e, a, b)),
         }
     }

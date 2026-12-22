@@ -111,7 +111,7 @@ pub fn check(j: &Junction) -> Vec<String> {
 mod tests {
     #[test]
     fn sample_seeds_meet_every_rule() {
-        for (roads, seed) in [(3, 1), (3, 123), (4, 1), (4, 2)] {
+        for (roads, seed) in [(3, 1), (3, 123), (4, 1), (4, 2), (5, 1), (6, 1), (8, 1)] {
             let j = crate::generate(roads, seed).unwrap_or_else(|e| panic!("{roads}/{seed}: {e}"));
             assert!(crate::graph::validate(&j.graph).is_empty(), "{roads}/{seed}");
             assert!(super::check(&j).is_empty(), "{roads}/{seed}: {:?}", super::check(&j));

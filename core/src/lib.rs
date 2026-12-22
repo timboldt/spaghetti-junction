@@ -34,7 +34,8 @@ pub struct Junction {
     pub freeways: usize,
 }
 
-/// Growth orders to try for one road layout. A fixed number, so results don't depend on speed.
+/// Growth orders to try for one road layout of three or four roads. Each road count has a
+/// fixed number, so results don't depend on speed.
 const ATTEMPTS: usize = 24;
 /// Road layouts to try before giving up on a seed.
 const LAYOUTS: usize = 3;
@@ -90,7 +91,9 @@ pub fn generate(roads: u32, seed: u64) -> Result<Junction, String> {
         let attempts = match roads {
             3 | 4 => ATTEMPTS,
             5..=8 => 16,
-            _ => 8,
+            9 | 10 => 8,
+            // Few enough to finish in time on a small machine.
+            _ => 6,
         };
         for result in grow_all(&layout, stream, attempts) {
             match result {

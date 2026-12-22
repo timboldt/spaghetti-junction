@@ -26,6 +26,8 @@ const CROSSING: f64 = 520.0;
 const WIGGLE: f64 = 900.0;
 /// Extra cost of a search move where three or more headings are already crowded together.
 const CROWD: f64 = 0.12;
+/// Extra cost per foot of radius beyond 600, per radian turned beyond 1.2.
+const SWEEP: f64 = 1.3;
 /// Extra cost per radian turned beyond three quarters of a circle.
 const LOOPING: f64 = 2500.0;
 /// Discount for running beside existing pavement.
@@ -128,7 +130,8 @@ struct Router<'a> {
 }
 
 fn turning_cost(c: &Csc) -> f64 {
-    let arc = |turn: f64, r: f64| turn * r * (1.0 + TIGHTNESS / (r * r));
+    // A wide radius is for a gentle bend. Carried far round, it makes a huge loop.
+    let arc = |turn: f64, r: f64| turn * r * (1.0 + TIGHTNESS / (r * r)) + (turn - 1.2).max(0.0) * (r - 600.0).max(0.0) * SWEEP;
     arc(c.turn0, c.r0) + arc(c.turn1, c.r1) + c.straight
 }
 
@@ -831,40 +834,62 @@ impl<'a> Router<'a> {
         Ok(())
     }
 
-    /// How much more a ramp costs than the straight line between its ends would.
+    /// Penalty for a ramp that goes visibly out of its way. It grows with the square of the
+    /// excess, so that one balloon loop weighs more than several slightly long ramps.
+    fn detour(&self, r: &Ramp) -> f64 {
+        let length = (r.pts.len() - 1) as f64 * STEP;
+        let chord = r.pts[0].dist(r.pts[r.pts.len() - 1]);
+        let excess = (length - 1.2 * chord - 1500.0).max(0.0);
+        excess * excess / 1800.0
+    }
+
+    /// How much worse a ramp is than the straight line between its ends.
     fn waste(&self, id: usize) -> f64 {
         let r = self.paths[id].as_ref().expect("laid");
-        r.cost - 1.0 * r.pts[0].dist(r.pts[r.pts.len() - 1])
+        r.cost + self.detour(r) - r.pts[0].dist(r.pts[r.pts.len() - 1])
     }
 
     fn total_cost(&self) -> f64 {
         let mut total = 0.0;
         for r in self.paths.iter().skip(self.freeways).flatten() {
             let far = r.pts.iter().map(|p| p.dist(self.layout.center)).fold(0.0, f64::max);
-            total += r.cost + 2.0 * (far - 0.33 * self.layout.size).max(0.0);
+            total += r.cost + self.detour(r) + 2.0 * (far - 0.33 * self.layout.size).max(0.0);
         }
         total
     }
 
-    /// Tear out the worst ramps one at a time and lay them again, keeping only improvements.
+    /// Tear out bad ramps and lay them again, keeping only improvements. After a first try
+    /// alone, a ramp takes some neighbours with it and goes back in ahead of them.
     fn improve(&mut self, rounds: usize, rng: &mut Rng) {
         let mut tried = vec![0u8; self.paths.len()];
         for _ in 0..rounds {
-            let worst = (self.freeways..self.paths.len())
-                .filter(|&k| tried[k] < 2)
-                .max_by(|&a, &b| {
-                    (self.waste(a) / f64::from(1 + 3 * tried[a])).total_cmp(&(self.waste(b) / f64::from(1 + 3 * tried[b])))
-                });
+            let score = |k: usize| self.waste(k) / f64::from(1 + 2 * tried[k]);
+            let worst = (self.freeways..self.paths.len()).filter(|&k| tried[k] < 4).max_by(|&a, &b| score(a).total_cmp(&score(b)));
             let Some(id) = worst else { break };
+            let attempt = tried[id];
             tried[id] += 1;
             let before = self.total_cost();
             let saved_paths = self.paths.clone();
             let saved_routes = self.routes.clone();
+            let m = self.movement(id);
             let mut gone = self.remove(id);
             gone.reverse();
-            // Second try: the dependants go first, so the culprit must work around them.
-            if tried[id] == 2 {
-                gone.reverse();
+            if attempt > 0 {
+                let mut extra = Vec::new();
+                for _ in 0..attempt {
+                    let related: Vec<usize> = (self.freeways..self.paths.len())
+                        .filter(|&k| self.paths[k].is_some())
+                        .filter(|&k| self.movement(k).from == m.from || self.movement(k).to == m.to)
+                        .collect();
+                    if !related.is_empty() {
+                        extra.extend(self.remove(related[rng.int(related.len())]));
+                    }
+                }
+                extra.reverse();
+                // The culprit goes first, ahead of what hung from it and its neighbours.
+                gone.retain(|&k| k != id);
+                gone.insert(0, id);
+                gone.extend(extra);
             }
             let ok = self.settle(gone.into_iter().collect(), 0, rng).is_ok();
             if !ok || self.total_cost() >= before - 1.0 {
@@ -955,7 +980,11 @@ pub fn grow(layout: &Layout, attempt: usize, rng: &mut Rng) -> Result<grow::Netw
         return Err(router.movement(id));
     }
     // Rerouting is dear on a crowded page, and there is a time limit.
-    let per_road = if layout.roads.len() > 8 { 2 } else { 5 };
+    let per_road = match layout.roads.len() {
+        0..=8 => 5,
+        9 | 10 => 2,
+        _ => 1,
+    };
     router.improve(per_road * layout.roads.len(), rng);
     Ok(router.finish())
 }

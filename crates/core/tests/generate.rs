@@ -5,7 +5,7 @@ use interchange_core::render::{svg, ColorMode};
 
 fn route(roads: usize, seeds: std::ops::Range<u64>) {
     for seed in seeds {
-        let ic = generate(roads, seed).unwrap_or_else(|e| panic!("{roads} roads, seed {seed}: {e}"));
+        let ic = generate(roads, seed, 0.0).unwrap_or_else(|e| panic!("{roads} roads, seed {seed}: {e}"));
         let g = &ic.layout.graph;
         // One source and sink per road, and one split and one merge per extra destination.
         assert_eq!(g.nodes.len(), 2 * roads + 2 * roads * (roads - 2));
@@ -44,12 +44,20 @@ fn twelve_roads() {
 
 #[test]
 fn same_seed_same_bytes() {
-    let (a, b) = (generate(4, 42).unwrap(), generate(4, 42).unwrap());
+    let (a, b) = (generate(4, 42, 0.0).unwrap(), generate(4, 42, 0.0).unwrap());
     assert_eq!(a.layout.to_json(), b.layout.to_json());
     assert_eq!(svg(&a.network, 42, ColorMode::Asphalt), svg(&b.network, 42, ColorMode::Asphalt));
 }
 
 #[test]
 fn impossible_requests_are_reported() {
-    assert!(generate(2, 1).is_err());
+    assert!(generate(2, 1, 0.0).is_err());
+}
+
+#[test]
+fn density_makes_a_smaller_page_that_still_passes() {
+    let (loose, dense) = (generate(4, 7, 0.0).unwrap(), generate(4, 7, 1.0).unwrap());
+    assert!(dense.network.plan.page < 0.8 * loose.network.plan.page);
+    assert!(dense.report.problems.is_empty());
+    assert!(generate(4, 7, 1.5).is_err());
 }

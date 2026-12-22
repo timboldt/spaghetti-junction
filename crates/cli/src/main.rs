@@ -1,13 +1,14 @@
-//! `cli --roads N --seed S --svg FILE --json FILE [--color asphalt|route]`
+//! `cli --roads N --seed S --svg FILE --json FILE [--density 0..1] [--color asphalt|route]`
 
 use interchange_core::render::{svg, ColorMode};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cli --roads N --seed S [--svg FILE] [--json FILE] [--color asphalt|route] [--stats]";
+const USAGE: &str = "usage: cli --roads N --seed S [--svg FILE] [--json FILE] [--density 0..1] [--color asphalt|route] [--stats]";
 
 struct Args {
     roads: usize,
     seed: u64,
+    density: f64,
     svg: Option<String>,
     json: Option<String>,
     color: ColorMode,
@@ -15,7 +16,7 @@ struct Args {
 }
 
 fn parse() -> Result<Args, String> {
-    let mut a = Args { roads: 6, seed: 1, svg: None, json: None, color: ColorMode::Asphalt, stats: false };
+    let mut a = Args { roads: 6, seed: 1, density: 0.0, svg: None, json: None, color: ColorMode::Asphalt, stats: false };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         if flag == "--stats" {
@@ -27,6 +28,10 @@ fn parse() -> Result<Args, String> {
         match flag.as_str() {
             "--roads" => a.roads = v.parse().map_err(bad)?,
             "--seed" => a.seed = v.parse().map_err(bad)?,
+            "--density" => match v.parse() {
+                Ok(d) if (0.0..=1.0).contains(&d) => a.density = d,
+                _ => return Err(format!("--density must be from 0 to 1, got {v}")),
+            },
             "--svg" => a.svg = Some(v),
             "--json" => a.json = Some(v),
             "--color" if v == "asphalt" => a.color = ColorMode::Asphalt,
@@ -45,7 +50,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let ic = match interchange_core::generate(args.roads, args.seed) {
+    let ic = match interchange_core::generate(args.roads, args.seed, args.density) {
         Ok(ic) => ic,
         Err(e) => {
             eprintln!("cannot route {} roads with seed {}: {e}", args.roads, args.seed);

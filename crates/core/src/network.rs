@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn removing_a_ramp_takes_its_branches_and_nothing_else() {
-        let mut net = Network::new(plan(4, 1));
+        let mut net = Network::new(plan(4, 1, 0.0));
         let side = Side::R;
         let before = net.crossings.len();
         let join = |strand, s| End::Join { strand, s, side };

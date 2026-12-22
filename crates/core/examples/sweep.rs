@@ -1,4 +1,4 @@
-//! Route many seeds and summarize: `sweep ROADS FIRST COUNT`. Seeds run in parallel, each
+//! Route many seeds and summarize: `sweep ROADS FIRST COUNT [DENSITY]`. Seeds run in parallel, each
 //! on one thread, so the time shown is CPU time for a whole picture.
 
 use interchange_core::{check::check, grow::grow_serial, layout::Layout};
@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::Instant;
 
 fn main() {
-    let a: Vec<u64> = std::env::args().skip(1).map(|s| s.parse().expect("a number")).collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<u64> = args.iter().take(3).map(|s| s.parse().expect("a number")).collect();
     let (roads, first, count) = (a[0] as usize, a[1], a[2]);
+    let density: f64 = args.get(3).map_or(0.0, |s| s.parse().expect("a density from 0 to 1"));
     let next = AtomicU64::new(first);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let mut rows: Vec<(u64, f64, Result<(f64, f64, f64, f64, f64, f64), String>)> = std::thread::scope(|s| {
@@ -21,7 +23,7 @@ fn main() {
                             return out;
                         }
                         let t = Instant::now();
-                        let r = grow_serial(roads, seed).and_then(|(cost, net)| {
+                        let r = grow_serial(roads, seed, density).and_then(|(cost, net)| {
                             let r = check(&Layout::new(&net, seed));
                             if r.problems.is_empty() { 
                                 let d = net.detours();

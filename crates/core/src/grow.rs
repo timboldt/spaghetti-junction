@@ -7,7 +7,7 @@ use crate::graph::{all_movements, Side};
 use crate::network::{Crossing, End, Network};
 use crate::place::{plan, Plan};
 use crate::rng::Rng;
-use crate::search::{find_ramp, Taste, KNOT};
+use crate::search::{find_ramp, outlying, Taste, KNOT};
 
 /// Growths carried on side by side per picture; the best one wins.
 const TEAM: u64 = 8;
@@ -35,7 +35,7 @@ type Trip = (usize, usize);
 /// The price of tearing out a ramp, the first time.
 const TEAR: f64 = 1500.0;
 
-fn taste(seed: u64) -> Taste {
+fn taste(seed: u64, density: f64) -> Taste {
     let mut look = Rng::new(seed, 2);
     Taste {
         gentle: look.range(4.0, 8.0),
@@ -46,6 +46,7 @@ fn taste(seed: u64) -> Taste {
         knot: 0.3,
         wobble: 260.0,
         drive: 0.5,
+        pull: 0.4 * density,
     }
 }
 
@@ -87,7 +88,7 @@ impl Growth<'_> {
         let n = plan.roads.len();
         let mut g = Growth {
             plan,
-            taste: taste(seed),
+            taste: taste(seed, plan.density),
             rng: Rng::new(seed, 100 + k),
             noise: 0.6 + 0.35 * k as f64,
             easy_first: k % 4 == 3,
@@ -268,7 +269,7 @@ impl Growth<'_> {
             let turn = wrap(w[1].th - w[0].th);
             net_turn += turn;
             turning += turn.abs();
-            cost += c.ds * (1.0 + t.gentle * (215.0 * turn / c.ds).powi(2));
+            cost += c.ds * (1.0 + t.gentle * (215.0 * turn / c.ds).powi(2) + outlying(net.plan.page, t.pull, w[0]));
         }
         // Turning one way and back again is a wobble.
         cost += 700.0 * (turning - f64::abs(net_turn));
@@ -305,13 +306,13 @@ impl Growth<'_> {
 }
 
 /// Best of all growths, or the connections that couldn't be made.
-pub fn grow(n: usize, seed: u64) -> Result<Network, String> {
-    grow_with(n, seed, run_parallel, PATIENCE).map(|b| b.1)
+pub fn grow(n: usize, seed: u64, density: f64) -> Result<Network, String> {
+    grow_with(n, seed, density, run_parallel, PATIENCE).map(|b| b.1)
 }
 
 /// The same as `grow` on a single thread and with no time limit, with the cost.
-pub fn grow_serial(n: usize, seed: u64) -> Result<(f64, Network), String> {
-    grow_with(n, seed, run_serial, f64::INFINITY)
+pub fn grow_serial(n: usize, seed: u64, density: f64) -> Result<(f64, Network), String> {
+    grow_with(n, seed, density, run_serial, f64::INFINITY)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -341,8 +342,8 @@ impl Clock {
 
 type Runner = fn(&mut [Growth], u64);
 
-fn grow_with(n: usize, seed: u64, run: Runner, patience: f64) -> Result<(f64, Network), String> {
-    let plan = plan(n, seed);
+fn grow_with(n: usize, seed: u64, density: f64, run: Runner, patience: f64) -> Result<(f64, Network), String> {
+    let plan = plan(n, seed, density);
     let mut team: Vec<Growth> = (0..TEAM).map(|k| Growth::new(&plan, seed, k)).collect();
     let (first, more) = effort(n);
     let clock = Clock::start();

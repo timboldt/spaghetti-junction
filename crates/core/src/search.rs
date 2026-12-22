@@ -32,6 +32,14 @@ pub struct Taste {
     pub wobble: f64,
     /// Cost per foot of the trip on roads that already exist.
     pub drive: f64,
+    /// Extra cost per foot for a ramp far from the middle of the page.
+    pub pull: f64,
+}
+
+/// Extra cost per foot at `p`: nothing near the middle, rising toward the edge.
+pub fn outlying(page: f64, pull: f64, p: Pose) -> f64 {
+    let off = (p.x / page - 0.5).hypot(p.y / page - 0.5);
+    pull * ((off - 0.12) / 0.2).clamp(0.0, 1.5)
 }
 
 pub const KNOT: f64 = 130.0;
@@ -242,11 +250,12 @@ impl<'a> Field<'a> {
             return None;
         }
         let (x, y) = self.square(b);
+        let base = a.dist(b) * outlying(page, self.taste.pull, b);
         if !self.near[y * self.fine + x] {
-            return Some(0.0);
+            return Some(base);
         }
         let (cx, cy) = self.cell(b);
-        let mut cost = 0.0;
+        let mut cost = base;
         let mut nearest = f64::INFINITY;
         let hop = a.dist(b);
         let (sin, cos) = b.th.sin_cos();

@@ -19,17 +19,26 @@ pub struct Road {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub page: f64,
+    /// From 0, spread over the page, to 1, a tangle in the middle. Less than was asked for
+    /// above 8 roads.
+    pub density: f64,
     pub roads: Vec<Road>,
     /// Through freeways: (road, road, median centerline from the first to the second).
     pub trunks: Vec<(usize, usize, Curve)>,
 }
 
-pub fn plan(n: usize, seed: u64) -> Plan {
+/// How much smaller the page is at full density. Curves keep their size, so less page
+/// means more tangle.
+const SHRINK: f64 = 0.25;
+
+pub fn plan(n: usize, seed: u64, density: f64) -> Plan {
+    // The biggest interchanges are nearly full already.
+    let density = density * (1.0 - 0.2 * n.saturating_sub(8) as f64);
     let page = match n {
         ..=3 => 3200.0,
         4..=8 => 3700.0 + 740.0 * (n - 4) as f64,
         _ => 6660.0 + 960.0 * (n - 8) as f64,
-    };
+    } * (1.0 - SHRINK * density);
     let mut rng = Rng::new(seed, 1);
     let mut best: Option<(f64, Vec<f64>, Vec<(usize, usize)>)> = None;
     // Redraw the bearings until the freeways are gentle and nobody is squeezed in.
@@ -71,7 +80,7 @@ pub fn plan(n: usize, seed: u64) -> Plan {
         let trunks: Vec<_> = pairs.iter().map(|&(a, b)| (a, b, freeway(roads[a].pose, roads[b].pose.reversed()))).collect();
         let merit = spread(&trunks, page);
         if best.as_ref().is_none_or(|b| merit > b.0) {
-            best = Some((merit, Plan { page, roads, trunks }));
+            best = Some((merit, Plan { page, density, roads, trunks }));
         }
         if merit >= 1.0 {
             break;
@@ -187,8 +196,8 @@ mod tests {
     #[test]
     fn freeways_are_gentle_and_every_road_is_used() {
         for n in 3..=12 {
-            for seed in 0..15 {
-                let p = plan(n, seed);
+            for seed in 0..30 {
+                let p = plan(n, seed / 2, (seed % 2) as f64);
                 assert_eq!(p.roads.len(), n);
                 assert_eq!(p.trunks.len(), n / 2);
                 for (a, b, c) in &p.trunks {

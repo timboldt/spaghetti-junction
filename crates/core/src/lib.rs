@@ -20,11 +20,15 @@ pub struct Interchange {
 
 /// Build the interchange for a seed. An error says why it couldn't be routed; a result has
 /// always passed every topology and geometry check.
-pub fn generate(roads: usize, seed: u64) -> Result<Interchange, String> {
+/// `density` runs from 0 (spread out) to 1 (a dense tangle).
+pub fn generate(roads: usize, seed: u64, density: f64) -> Result<Interchange, String> {
     if !(3..=12).contains(&roads) {
         return Err(format!("roads must be from 3 to 12, got {roads}"));
     }
-    let network = grow::grow(roads, seed)?;
+    if !(0.0..=1.0).contains(&density) {
+        return Err(format!("density must be from 0 to 1, got {density}"));
+    }
+    let network = grow::grow(roads, seed, density)?;
     let layout = layout::Layout::new(&network, seed);
     let report = check::check(&layout);
     if !report.problems.is_empty() {

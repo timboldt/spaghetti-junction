@@ -1,0 +1,4 @@
+[package]
+name = "interchange-core"
+version.workspace = true
+edition.workspace = true

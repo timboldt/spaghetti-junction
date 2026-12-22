@@ -6,21 +6,47 @@ exit with interstate-style ramps. No traffic lights, no roundabouts, and **no we
 (traffic never has to cross another stream to reach its exit). Crossings are fine —
 they're drawn as over/under bridges.
 
-## Where things stand
-
-This is being rebuilt in Rust so that the road network itself grows, one connection at a time.
-Several Claude models are competing to write it, so the code lives on branches for now:
-
-- `bakeoff/opus-5-6`, `bakeoff/sonnet-5-6`, `bakeoff/opus-5-5` and `bakeoff/sonnet-5-5`: the round 1
-  entries, which draw interchanges with 3 or 4 roads.
-- [`bakeoff/round-1`](bakeoff/round-1/README.md): pictures, scores and conclusions, with the plan every
-  model was given.
-- [`bakeoff/`](bakeoff): the scripts that run and score the models.
-
-To try an entry, check out its branch and run:
+## Run it
 
 ```sh
-cargo run --release -p cli -- --roads 4 --seed 7 --svg out.svg --json out.json
+cargo run --release -p cli -- --roads 8 --seed 7 --svg out.svg --json out.json
+cargo test --release --workspace
+cargo check -p web --target wasm32-unknown-unknown   # web crate is a stub for now
 ```
+
+- `crates/core` does the work, `crates/cli` is the command line and `crates/web` is a stub.
+- Any road count from 3 to 12 works. On an 8-core Mac a picture takes about 2 s for 3 roads, 5 s for 4,
+  14 to 19 s for 5 to 8 and 28 s for 12, using all cores.
+- `--density` runs from 0, spread out, to 1, a dense tangle. The default is 0.5. It shrinks the page while curves
+  keep their size, and draws ramps toward the middle. It has less effect above 8 roads, where there is less
+  room to give up, and dense pictures take a little longer.
+- `crates/shots.sh 4 1 2 3` renders 4-road seeds 1, 2 and 3 to PNG files in `target/out`. Build `cli` first.
+- Exit code 0 on success, 2 if a seed can't be routed, with the reason on stderr.
+- `PLAN.md` describes the approach and the JSON format. Steps 1 to 4 are done. Realistic bridge heights and
+  the web page are still to come.
+- `cargo run --release -p interchange-core --example sweep -- 8 1 20` routes 8-road seeds 1 to 20 and
+  prints success rate, cost, trip lengths and bend changes. `python3 crates/check_json.py FILE...` is an
+  independent check of the JSON.
+
+## How it grows
+
+1. **Freeways** (`place.rs`): opposite roads pair up. Out of many layouts, keep the one whose freeways
+   cross furthest apart and least slanted, so there is no single knot in the middle.
+2. **Growth** (`grow.rs`, `search.rs`): connections are added one at a time, each by a best-first search
+   over position and heading. A ramp may go where others are in the way, at a price; those are torn out
+   and routed again. The price rises each time, so the fighting dies down.
+3. **Improvement**: the worst ramps, alone or with a few neighbors, are torn out and rerouted, and only
+   changes that make the whole picture better are kept. Eight growths run side by side, and copies of
+   the leaders replace those that fall behind.
+
+Effort is counted in map lookups, not seconds, so a seed always gives the same bytes. The one exception
+is a safety net: after 42 s the program settles for the best finished picture. That should only happen
+on a slow or very busy machine.
+
+## Where it came from
+
+Four Claude models competed to write this, and it carries on from Opus 5.6's entry. [`bakeoff/`](bakeoff)
+has the write-ups of [round 1](bakeoff/round-1/README.md) and [round 2](bakeoff/round-2/README.md), and the
+scripts that ran and scored the models. Each entry is kept as a tag, such as `bakeoff/round-2-sonnet-5-6`.
 
 The original TypeScript demo was removed; it's still in the git history at commit `b5e52d6`.

@@ -38,7 +38,7 @@ Same seed for both. The seed gives each program a repeatable layout, not the sam
 2. **The checks can't pick a winner.** As in round 1, only looking at the pictures separates the entries,
    and this time that was a matter of taste.
 3. **Sonnet 5.6 was the better value,** and it had further to come.
-4. **Next:** carry on from Opus 5.6's code and make it denser.
+4. **Next:** carry on from Opus 5.6's code and make it denser. That became the `--density` setting on `main`.
 
 ## How it worked
 
@@ -62,12 +62,12 @@ Same seed for both. The seed gives each program a repeatable layout, not the sam
 
 ## What's here
 
-- Code: branches `bakeoff/round-2-opus-5-6` and `bakeoff/round-2-sonnet-5-6`.
+- Code: tags `bakeoff/round-2-opus-5-6` and `bakeoff/round-2-sonnet-5-6`.
 - `img/`: three seeds at each of 4, 6, 8 and 12 roads, for each model.
 - `results.csv` and `seeds/`: all measurements, and the result for each hidden seed.
 - `summaries/`: each model's own closing message, unedited.
 
-To try an entry, check out its branch and run:
+To try an entry, check out its tag and run:
 
 ```sh
 cargo run --release -p cli -- --roads 8 --seed 7301 --svg out.svg --json out.json

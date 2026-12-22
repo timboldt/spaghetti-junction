@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Spaghetti Junction bake-off</title>
-<meta name="claude:search" content="Results of a bake-off in which four Claude models built the same freeway interchange generator in Rust. Compare their pictures side by side by seed and road count, then see cost, time, hidden-test scores and conclusions. Styled like American highway signs. Also known as a model comparison or coding benchmark write-up.">
+<meta name="claude:search" content="Results of a two-round bake-off in which Claude models built the same freeway interchange generator in Rust. Compare their pictures side by side by seed and road count, then see cost, time, hidden-test scores and conclusions. Styled like American highway signs. Also known as a model comparison or coding benchmark write-up.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
 <style>
@@ -17,6 +17,8 @@ p{max-width:68ch;margin:0 0 14px}li{max-width:68ch;margin-bottom:10px}ul,ol{padd
 .pick{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0}
 button{font:600 16px/1 Overpass,"Helvetica Neue",Arial,sans-serif;min-height:44px;padding:4px 16px 0;border:2px solid #fff;border-radius:8px;background:transparent;color:#fff;cursor:pointer}
 button[aria-pressed=true]{background:#fff;color:#006747}button:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+#pics2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px}
+.wide{overflow-x:auto;margin-top:24px}table{border-collapse:collapse;min-width:480px;width:100%;max-width:820px;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:9px 16px 9px 0;border-bottom:1px solid #ffffff55}
 #pics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 @media(max-width:1000px){#pics{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){#pics{grid-template-columns:minmax(0,1fr)}}
 figure{margin:0}figure img{display:block;width:100%;height:auto;aspect-ratio:1;border-radius:8px;border:2px solid #fff}
@@ -30,7 +32,7 @@ pre{overflow-x:auto;border:1px solid var(--line);border-radius:8px;padding:14px;
 </style></head><body>
 <header class="band sign"><div class="in">
 <h1>Four models built the same interchange. Only the pictures told them apart.</h1>
-<p>Each Claude model got the same plan: write a Rust program that joins every freeway entrance to every exit, with no lights, roundabouts or weaving. They are shown in the order the project owner ranked them by eye.</p>
+<p>Each Claude model got the same plan: write a Rust program that joins every freeway entrance to every exit, with no lights, roundabouts or weaving. They are shown in the order the project owner ranked them by eye. The top two went on to <a href="#round2">round 2</a>, with up to 12 roads.</p>
 <div class="pick" id="roads" role="group" aria-label="Number of roads"></div>
 <div id="pics"></div>
 <div class="pick" id="seeds" role="group" aria-label="Seed"></div>
@@ -40,28 +42,43 @@ pre{overflow-x:auto;border:1px solid var(--line);border-radius:8px;padding:14px;
 <div class="two" id="bars"></div>
 <p class="note" style="margin-top:20px">Costs are Claude Code's estimates at API prices, not a bill. Total time includes each model running its own builds and tests. Opus 5.5's two misses were seeds it reported as unroutable. Every picture that was drawn passed.</p>
 </div></section>
-<section class="band warn"><div class="in"><h2>What we learned</h2><ol>
+<section class="band warn"><div class="in"><h2>What round 1 showed</h2><ol>
 <li><b>Passing the checks isn't the same as looking right.</b> The entry ranked last had a perfect score.</li>
 <li><b>Both 5.6 models beat both 5.5 models on looks,</b> and each cost less than its 5.5 counterpart.</li>
 <li><b>More effort didn't buy a better result here.</b> Opus 5.5 cost the most, took the longest, and had the only two misses.</li>
 <li><b>Total time and cost measure different things.</b> Sonnet 5.6 was the cheapest but second slowest, because it spent most of its time waiting for its own tests.</li>
 </ol></div></section>
+<section class="band sign" id="round2"><div class="in"><h2>Round 2: eight roads, two finalists, no clear winner</h2>
+<p>Opus 5.6 and Sonnet 5.6 each carried on from their own round 1 code. At the start, neither could draw eight roads. By the end, both passed all 55 hidden tests, and their styles had split: Sonnet's pictures are dense, and Opus's look like spider webs.</p>
+<div class="pick" id="roads2" role="group" aria-label="Number of roads, round 2"></div>
+<div id="pics2"></div>
+<div class="pick" id="seeds2" role="group" aria-label="Seed, round 2"></div>
+<div class="wide"><table><thead><tr><th scope="col">Round 2</th><th scope="col">Opus 5.6</th><th scope="col">Sonnet 5.6</th></tr></thead><tbody>
+<tr><th scope="row">Valid pictures</th><td>55 of 55</td><td>55 of 55</td></tr>
+<tr><th scope="row">Cost</th><td>$5.42</td><td>$1.82</td></tr>
+<tr><th scope="row">Total time</th><td>136.9 min</td><td>104.6 min</td></tr>
+<tr><th scope="row">Time the model was working</th><td>11.0 min</td><td>7.0 min</td></tr>
+</tbody></table></div>
+<p style="margin-top:20px">The project owner's verdict was that it isn't clear either is best. Sonnet 5.6 was better value, at a third of the cost. The project carries on from Opus 5.6's smoother curves, with a new setting to make the tangle denser.</p>
+</div></section>
 <section class="band"><div class="in two">
 <div><h2>How it worked</h2><ul>
-<li>Every model had the same starting code, plan and prompt, medium effort and a $25 cap.</li>
+<li>In round 1, every model had the same starting code, plan and prompt. In round 2, each finalist started from its own code, with the same prompt. Both rounds used medium effort and a $25 cap.</li>
 <li>They ran one at a time in shuffled order on 21 December 2026, with nobody to answer questions.</li>
-<li>A separate checker then ran each program on 100 seeds the models weren't told: 50 each with 3 and 4 roads.</li>
+<li>A separate checker then ran each program on seeds the models weren't told: 100 in round 1, and 55 in round 2 with 4 to 12 roads.</li>
 <li>It checked that every entrance reaches every other exit, that no traffic has to weave, and that curves, crossings and gaps stay within limits.</li>
 </ul></div>
 <div><h2>Read this with care</h2><ul>
-<li>This was one run per model, so luck could explain some of the differences.</li>
-<li>The ranking is one person's taste. The picture sheet hid model names behind letters, but costs and times were visible while the models ran.</li>
-<li>Opus 5.6 wrote the plan, the prompt, the scorer and this page. It is also an entrant, and the winner.</li>
-<li>The models shared a temp folder. A search of their commands found no sign of one using another's files, but it wasn't an exhaustive audit.</li>
-<li>Three and four roads are the easy cases. The real test is eight or more.</li>
+<li>This was one run per model in each round, so luck could explain some of the differences.</li>
+<li>The ranking is one person's taste. The picture sheets used letters, but costs and times were visible while the models ran, and the model names were known by the time of the round 2 verdict.</li>
+<li>Opus 5.6 wrote the plan, the prompt, the scorer and this page. It is also an entrant, and won round 1.</li>
+<li>In round 1, the models shared a temp folder. A search of their commands found no sign of one using another's files, but it wasn't an exhaustive audit.</li>
+<li>Round 2 wasn't an even start. Opus 5.6's round 1 code already managed some pictures with five and six roads, and Sonnet 5.6's stopped at four.</li>
 </ul></div></div></section>
 <section class="band sign"><div class="in"><h2>Try the code</h2>
-<p>The <a href="https://github.com/timboldt/spaghetti-junction/tree/main/bakeoff/round-1">full results</a> are on GitHub, and each entry is a branch: <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/opus-5-6"><code>bakeoff/opus-5-6</code></a>, <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/sonnet-5-6"><code>bakeoff/sonnet-5-6</code></a>, <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/opus-5-5"><code>bakeoff/opus-5-5</code></a> and <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/sonnet-5-5"><code>bakeoff/sonnet-5-5</code></a>. Check one out and run:</p>
+<p>The full results of <a href="https://github.com/timboldt/spaghetti-junction/tree/main/bakeoff/round-1">round 1</a> and <a href="https://github.com/timboldt/spaghetti-junction/tree/main/bakeoff/round-2">round 2</a> are on GitHub, along with <a href="https://github.com/timboldt/spaghetti-junction">the program as it is now</a>. Each entry is kept under its own name:</p>
+<ul><li>Round 1: <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/opus-5-6"><code>bakeoff/opus-5-6</code></a>, <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/sonnet-5-6"><code>bakeoff/sonnet-5-6</code></a>, <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/opus-5-5"><code>bakeoff/opus-5-5</code></a> and <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/sonnet-5-5"><code>bakeoff/sonnet-5-5</code></a></li>
+<li>Round 2: <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/round-2-opus-5-6"><code>bakeoff/round-2-opus-5-6</code></a> and <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/round-2-sonnet-5-6"><code>bakeoff/round-2-sonnet-5-6</code></a></li></ul>
 <pre>cargo run --release -p cli -- --roads 4 --seed 7301 --svg out.svg --json out.json</pre>
 </div></section>
 </main>
@@ -80,9 +97,20 @@ const group=(id,vals,label,get,set)=>{
  return()=>$(id).querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.v===get()))};
 const marks=[group('roads',[3,4],v=>v+' roads',()=>roads,v=>roads=v),
  group('seeds',[7301,7302,7303],v=>'Seed '+v,()=>seed,v=>seed=v)];
-function draw(){marks.forEach(f=>f());M.forEach(m=>{const p=$('p-'+m.id);p.src=`img/${m.id}-${roads}-${seed}.jpg`;p.alt=`${m.n}: interchange with ${roads} roads, seed ${seed}`})}
+function draw(){marks.forEach(f=>f());M.forEach(m=>{const p=$('p-'+m.id);p.src=`round-1/img/${m.id}-${roads}-${seed}.jpg`;p.alt=`${m.n}: interchange with ${roads} roads, seed ${seed}`})}
 draw();
 $('bars').innerHTML=[['Cost','cost',v=>'$'+v.toFixed(2)],['Total time','wall',v=>v+' min'],['Time the model was working','api',v=>v+' min'],['Valid pictures, out of 100','ok',v=>v]]
  .map(([h,k,f])=>{const top=Math.max(...M.map(m=>m[k]));return`<div><h3>${h}</h3>`+M.map(m=>`<div class="row"><span>${m.n}</span><span class="track"><i style="width:${(m[k]/top*68).toFixed(1)}%"></i><b>${f(m[k])}</b></span></div>`).join('')+'</div>'}).join('');
+}
+{
+const M=[['opus-5-6','Opus 5.6','Smooth curves, and you can follow a single ramp, but it is spread thin.'],['sonnet-5-6','Sonnet 5.6','A real tangle with bold bridges, but some ramps kink or loop oddly.']];
+const $=i=>document.getElementById(i);const at={roads2:8,seeds2:7301};
+$('pics2').innerHTML=M.map(m=>`<figure><img id="q-${m[0]}" width="1100" height="1100" alt=""><figcaption><b>${m[1]}</b>${m[2]}</figcaption></figure>`).join('');
+const draw=()=>{for(const id in at)$(id).querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.v===at[id]));
+ M.forEach(m=>{const p=$('q-'+m[0]);p.src=`round-2/img/${m[0]}-${at.roads2}-${at.seeds2}.jpg`;p.alt=`${m[1]}, round 2: interchange with ${at.roads2} roads, seed ${at.seeds2}`})};
+[['roads2',[4,6,8,12],v=>v+' roads'],['seeds2',[7301,7302,7303],v=>'Seed '+v]].forEach(([id,vals,label])=>{
+ $(id).innerHTML=vals.map(v=>`<button type="button" id="${id}-${v}" data-v="${v}">${label(v)}</button>`).join('');
+ $(id).addEventListener('click',e=>{const b=e.target.closest('button');if(b){at[id]=+b.dataset.v;draw()}})});
+draw();
 }
 </script></body></html>

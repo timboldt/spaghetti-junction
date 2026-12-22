@@ -1,5 +1,5 @@
-node_modules/
-dist/
+target/
+.cargo-home/
 *.local
 .DS_Store
 __pycache__/

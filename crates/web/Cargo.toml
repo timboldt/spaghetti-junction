@@ -1,0 +1,10 @@
+[package]
+name = "web"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+interchange-core = { path = "../core" }

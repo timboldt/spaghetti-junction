@@ -65,14 +65,14 @@ Same seed for all four. The seed gives each program a repeatable layout, not the
 
 ## What's here
 
-- Code: branches `bakeoff/opus-5-6`, `bakeoff/sonnet-5-6`, `bakeoff/opus-5-5` and `bakeoff/sonnet-5-5`.
+- Code: tags `bakeoff/opus-5-6`, `bakeoff/sonnet-5-6`, `bakeoff/opus-5-5` and `bakeoff/sonnet-5-5`.
   The last commit on each was made afterwards: it only removes the old TypeScript demo and updates the README.
 - `img/`: three seeds at each size, for each model.
 - `results.csv` and `seeds/`: all measurements, and the result for each hidden seed.
 - `summaries/`: each model's own closing message, unedited.
-- `index.html`: this write-up as a page.
+- [`../index.html`](../index.html): both rounds as one page.
 
-To try an entry, check out its branch and run:
+To try an entry, check out its tag and run:
 
 ```sh
 cargo run --release -p cli -- --roads 4 --seed 7301 --svg out.svg --json out.json

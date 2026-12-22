@@ -2,7 +2,7 @@
 # Run the bake-off, one model at a time. Start this from your own terminal.
 #   ./bakeoff/run.sh 2 --smoke    cheap check that every model starts and can build
 #   ./bakeoff/run.sh 2            the real thing, round 2
-# Round 1: four models, all from the same commit. Round 2: two finalists, each from its own round 1 branch.
+# Round 1: four models, all from the same commit. Round 2: two finalists, each from its own round 1 entry (a tag).
 # Settings (environment): MODELS, EFFORT, BUDGET, OUT, PLAN, BASE (a commit, or "own"), TMP_ROOT
 set -euo pipefail
 # claude exits normally on Ctrl-C, so without this the next model would start.

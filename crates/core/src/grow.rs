@@ -73,8 +73,6 @@ struct Growth<'a> {
     failed: Vec<usize>,
     stuck: Vec<Trip>,
     work: u64,
-    tried: usize,
-    kept: usize,
 }
 
 /// Why routing stopped.
@@ -102,8 +100,6 @@ impl Growth<'_> {
             failed: vec![0; n * n],
             stuck: vec![],
             work: 0,
-            tried: 0,
-            kept: 0,
         };
         g.restart();
         g
@@ -223,7 +219,6 @@ impl Growth<'_> {
             self.work += 1000;
             return;
         };
-        self.tried += 1;
         let mut trial = self.clone();
         let mut out = vec![i];
         // Often the way is blocked by a neighbor, so move a few together.
@@ -255,7 +250,6 @@ impl Growth<'_> {
         self.work = trial.work.max(self.work + 1);
         self.rng = trial.rng.clone();
         if better {
-            self.kept += 1;
             self.net = trial.net;
             self.score = self.evaluate();
         }
@@ -371,7 +365,6 @@ fn grow_with(n: usize, seed: u64, run: Runner, patience: f64) -> Result<(f64, Ne
         }
         run(&mut team, more);
     }
-    if std::env::var("DBG").is_ok() { eprintln!("late {polished} seed {seed} tried {} kept {} {:?}", team[0].tried, team[0].kept, team.iter().map(|g| g.score.0 as i64).collect::<Vec<_>>()); }
     let mut stuck: Vec<Trip> = team.iter().flat_map(|g| g.stuck.iter().chain(g.todo.last()).copied()).collect();
     let best = team.into_iter().min_by(|a, b| a.score.0.total_cmp(&b.score.0)).expect("a growth");
     if best.score.0.is_finite() {

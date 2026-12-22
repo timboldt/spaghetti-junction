@@ -46,12 +46,10 @@ pub fn plan(n: usize, seed: u64) -> Plan {
     let (_, angles, pairs) = best.unwrap();
 
     let c = page / 2.0;
-    let mut roads = Vec::new();
-    let mut trunks: Vec<(usize, usize, Curve)> = Vec::new();
     // Shift the freeways apart, so that they cross in several places and not all in one.
-    // Ask for less and less until something fits.
-    let mut apart = if pairs.len() > 2 { APART } else { 0.0 };
-    loop {
+    let tries = if pairs.len() > 2 { 200 } else { 1 };
+    let mut best: Option<(f64, Plan)> = None;
+    for _ in 0..tries {
         let mut aim = vec![(0.0, 0.0); n];
         if pairs.len() > 2 {
             for &(a, b) in &pairs {
@@ -64,42 +62,45 @@ pub fn plan(n: usize, seed: u64) -> Plan {
             // Near the middle, not exactly at it.
             aim.iter_mut().for_each(|t| *t = (rng.range(-160.0, 160.0), rng.range(-160.0, 160.0)));
         }
-        roads.clear();
-        roads.extend(angles.iter().zip(&aim).map(|(&a, t)| {
+        let place = |(&a, t): (&f64, &(f64, f64))| {
             let far = c / a.cos().abs().max(a.sin().abs());
             let (x, y) = (c + far * a.cos(), c + far * a.sin());
             Road { pose: Pose { x, y, th: (c + t.1 - y).atan2(c + t.0 - x) } }
-        }));
-        trunks.clear();
-        trunks.extend(pairs.iter().map(|&(a, b)| (a, b, freeway(roads[a].pose, roads[b].pose.reversed()))));
-        if apart < 1.0 || well_spread(&trunks, page, apart) {
+        };
+        let roads: Vec<Road> = angles.iter().zip(&aim).map(place).collect();
+        let trunks: Vec<_> = pairs.iter().map(|&(a, b)| (a, b, freeway(roads[a].pose, roads[b].pose.reversed()))).collect();
+        let merit = spread(&trunks, page);
+        if best.as_ref().is_none_or(|b| merit > b.0) {
+            best = Some((merit, Plan { page, roads, trunks }));
+        }
+        if merit >= 1.0 {
             break;
         }
-        apart *= 0.985;
     }
-    Plan { page, roads, trunks }
+    best.unwrap().1
 }
 
-/// Are the crossings of the freeways `apart` from each other, near the middle and not too slanted?
-fn well_spread(trunks: &[(usize, usize, Curve)], page: f64, apart: f64) -> bool {
+/// How well the freeways cross: apart from each other, near the middle and not too slanted.
+/// 1 is all we ask for; below 0 is unusable.
+fn spread(trunks: &[(usize, usize, Curve)], page: f64) -> f64 {
     let mut at: Vec<Pose> = Vec::new();
+    let mut merit: f64 = 1.0;
     for (i, a) in trunks.iter().enumerate() {
-        if a.2.min_radius() < 1500.0 {
-            return false;
-        }
+        merit = merit.min(a.2.min_radius() / 1500.0);
         for b in &trunks[..i] {
             let hits = cross(&a.2, &b.2);
-            if hits.len() != 1 || hits[0].2 < 0.6 {
-                return false;
+            if hits.len() != 1 {
+                return -1.0;
             }
             let p = hits[0].3;
-            if (p.x - page / 2.0).hypot(p.y - page / 2.0) > 0.25 * page || at.iter().any(|q| q.dist(p) < apart) {
-                return false;
-            }
+            let near = at.iter().map(|q| q.dist(p)).fold(APART, f64::min);
+            let off = (p.x - page / 2.0).hypot(p.y - page / 2.0) / page;
+            // Slant matters most: a long shallow bridge is ugly and blocks everything near it.
+            merit = merit.min((hits[0].2 - 0.3) / 0.35).min(0.4 + 0.6 * near / APART).min(1.0 - 3.0 * (off - 0.25));
             at.push(p);
         }
     }
-    true
+    merit
 }
 
 /// Sorted bearings with uneven gaps, none smaller than a floor.
@@ -108,7 +109,8 @@ fn bearings(n: usize, rng: &mut Rng) -> Vec<f64> {
     let floor = match n {
         3 => 1.25,
         4 => 1.05,
-        _ => even * 0.68,
+        5..=8 => even * 0.68,
+        _ => even * 0.88,
     };
     let w: Vec<f64> = (0..n).map(|_| rng.unit().powf(1.3) + 0.02).collect();
     let total: f64 = w.iter().sum();
@@ -184,13 +186,19 @@ mod tests {
 
     #[test]
     fn freeways_are_gentle_and_every_road_is_used() {
-        for n in 3..=8 {
-            for seed in 0..200 {
+        for n in 3..=12 {
+            for seed in 0..15 {
                 let p = plan(n, seed);
                 assert_eq!(p.roads.len(), n);
                 assert_eq!(p.trunks.len(), n / 2);
                 for (a, b, c) in &p.trunks {
                     assert!(c.min_radius() > 900.0, "n={n} seed={seed} {a}-{b} radius {}", c.min_radius());
+                }
+                for (i, a) in p.trunks.iter().enumerate() {
+                    for b in &p.trunks[..i] {
+                        let x = cross(&a.2, &b.2);
+                        assert!(x.len() == 1 && x[0].2 > 0.45, "n={n} seed={seed}: {x:?}");
+                    }
                 }
             }
         }

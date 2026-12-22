@@ -284,3 +284,48 @@ impl Network {
         lost
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::place::plan;
+
+    fn ramp(net: &Network, start: End, end: End, y: f64) -> Strand {
+        let raw: Vec<(f64, f64)> = (0..200).map(|i| (i as f64 * 10.0, y)).collect();
+        let curve = Curve::from_points(&raw);
+        let (origin, dest) = (net.strands[0].origin, net.strands[2].dest);
+        Strand { curve, lanes: 1, start, end, events: vec![], origin, dest, cost: 1.0, before: 0.0, after: 0.0 }
+    }
+
+    #[test]
+    fn removing_a_ramp_takes_its_branches_and_nothing_else() {
+        let mut net = Network::new(plan(4, 1));
+        let side = Side::R;
+        let before = net.crossings.len();
+        let join = |strand, s| End::Join { strand, s, side };
+        for (from, y) in [(0, 500.0), (4, 900.0), (0, 1300.0)] {
+            let r = ramp(&net, join(from, 600.0 + y), join(2, 2500.0 + y / 10.0), y);
+            net.add(r);
+        }
+        assert_eq!(net.strands.len(), 7);
+        let lost = net.remove(&[4]);
+        assert_eq!((lost.len(), net.strands.len()), (2, 5));
+        // The survivor moved from place 6 to 4, and its parents know.
+        assert!(net.strands[0].events.iter().chain(&net.strands[2].events).all(|e| e.child == 4));
+        assert_eq!((net.strands[0].events.len(), net.strands[2].events.len()), (1, 1));
+        assert!(net.crossings.iter().all(|c| c.upper < 5 && c.lower < c.upper));
+        net.remove(&[4]);
+        assert_eq!(net.crossings.len(), before);
+    }
+
+    #[test]
+    fn finds_every_crossing_once() {
+        let line = |a: (f64, f64), b: (f64, f64)| {
+            Curve::from_points(&(0..=100).map(|i| i as f64 / 100.0).map(|t| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)).collect::<Vec<_>>())
+        };
+        let hits = cross(&line((0.0, 0.0), (1000.0, 0.0)), &line((300.0, -400.0), (300.0, 500.0)));
+        assert_eq!(hits.len(), 1);
+        assert!((hits[0].0 - 300.0).abs() < 20.0 && (hits[0].1 - 400.0).abs() < 20.0);
+        assert!((hits[0].2 - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+}

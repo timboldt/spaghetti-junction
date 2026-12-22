@@ -10,7 +10,7 @@ fn route(roads: usize, seeds: std::ops::Range<u64>) {
         // One source and sink per road, and one split and one merge per extra destination.
         assert_eq!(g.nodes.len(), 2 * roads + 2 * roads * (roads - 2));
         assert_eq!(g.edges.len(), roads + 3 * roads * (roads - 2));
-        assert!(ic.report.min_radius >= 165.0 && ic.report.min_crossing >= 28.0, "{:?}", ic.report);
+        assert!(ic.report.min_radius >= 165.0 && ic.report.min_crossing >= if roads > 8 { 22.0 } else { 28.0 }, "{:?}", ic.report);
     }
 }
 
@@ -22,6 +22,24 @@ fn three_roads() {
 #[test]
 fn four_roads() {
     route(4, 1..7);
+}
+
+#[test]
+fn five_and_six_roads() {
+    route(5, 1..2);
+    route(6, 1..3);
+}
+
+#[test]
+fn seven_and_eight_roads() {
+    route(7, 1..2);
+    route(8, 1..3);
+}
+
+/// The stretch goal; one is enough to notice if it breaks.
+#[test]
+fn twelve_roads() {
+    route(12, 1..2);
 }
 
 #[test]

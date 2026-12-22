@@ -761,7 +761,8 @@ fn search(field: &Field, from: usize, to: usize, mut limit: f64) -> Option<Found
         let raw = chain(&nodes, node, &starts, &shot, goal, DS);
         let raw = Curve::from_points(&raw.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
         let pts: Vec<(f64, f64)> = raw.pts.iter().map(|p| (p.x, p.y)).collect();
-        for reach in [45.0, 32.0, 22.0, 12.0] {
+        // The longer the easing the better it flows, as far as there is room.
+        for reach in [150.0, 100.0, 68.0, 45.0, 32.0, 22.0, 12.0] {
             let curve = Curve::from_points(&smooth(&pts, reach));
             if curve.min_radius() < 172.0 || crosses_itself(&curve) {
                 continue;
@@ -773,7 +774,8 @@ fn search(field: &Field, from: usize, to: usize, mut limit: f64) -> Option<Found
             // Anything torn out must not be holding up this very ramp.
             let safe = start.rips.iter().chain(&goal.rips).all(|&r| field.tear(r, start.tie, goal.tie).is_some());
             field.noting.set(false);
-            if !fits || !safe {
+            let greedy = reach > 50.0 && field.hits.borrow().len() > start.rips.len() + goal.rips.len();
+            if !fits || !safe || greedy {
                 continue;
             }
             let rips = field.hits.borrow().clone();

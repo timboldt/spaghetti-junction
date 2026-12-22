@@ -290,16 +290,22 @@ fn scenery(net: &Network, seed: u64, o: &mut String) {
 
 fn labels(net: &Network, o: &mut String) {
     let page = net.plan.page;
+    // The same size on screen whatever the size of the page.
+    let k = page / 4400.0;
     for (i, r) in net.plan.roads.iter().enumerate() {
-        let p = r.pose.drive(0.0, 190.0).offset(-150.0);
-        let (x, y) = (p.x.clamp(75.0, page - 75.0), p.y.clamp(75.0, page - 75.0));
+        let p = r.pose.drive(0.0, 190.0 * k).offset(-70.0 - 65.0 * k);
+        let edge = 70.0 * k;
+        let (x, y) = (p.x.clamp(edge, page - edge), p.y.clamp(edge, page - edge));
         let name = (b'A' + i as u8) as char;
         writeln!(
             o,
-            "<circle cx=\"{x:.0}\" cy=\"{y:.0}\" r=\"50\" fill=\"#1f5a3c\" stroke=\"{WHITE}\" stroke-width=\"6\"/>\
-             <text x=\"{x:.0}\" y=\"{:.0}\" fill=\"{WHITE}\" font-family=\"Helvetica, Arial, sans-serif\" font-size=\"60\" \
+            "<circle cx=\"{x:.0}\" cy=\"{y:.0}\" r=\"{:.0}\" fill=\"#1f5a3c\" stroke=\"{WHITE}\" stroke-width=\"{:.0}\"/>\
+             <text x=\"{x:.0}\" y=\"{:.0}\" fill=\"{WHITE}\" font-family=\"Helvetica, Arial, sans-serif\" font-size=\"{:.0}\" \
              font-weight=\"700\" text-anchor=\"middle\">{name}</text>",
-            y + 21.0
+            50.0 * k,
+            6.0 * k,
+            y + 21.0 * k,
+            60.0 * k
         )
         .unwrap();
     }

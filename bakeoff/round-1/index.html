@@ -25,6 +25,7 @@ figcaption{font-size:15px;line-height:1.4;padding-top:10px}figcaption b{display:
 .row{display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px;align-items:center;margin:9px 0;font-size:16px}
 .track{display:flex;align-items:center;gap:8px;white-space:nowrap}.track i{display:block;height:22px;background:var(--bar);border-radius:3px;flex:none}
 .note{color:var(--soft);font-size:15px}.warn{background:var(--yel);color:#17130a}
+.sign a{color:#fff}.sign a:focus-visible{outline:3px solid var(--yel)}
 pre{overflow-x:auto;border:1px solid var(--line);border-radius:8px;padding:14px;font-size:14px}code{overflow-wrap:anywhere}
 </style></head><body>
 <header class="band sign"><div class="in">
@@ -60,7 +61,7 @@ pre{overflow-x:auto;border:1px solid var(--line);border-radius:8px;padding:14px;
 <li>Three and four roads are the easy cases. The real test is eight or more.</li>
 </ul></div></div></section>
 <section class="band sign"><div class="in"><h2>Try the code</h2>
-<p>Each entry is a branch of the spaghetti-junction repository: <code>bakeoff/opus-5-6</code>, <code>bakeoff/sonnet-5-6</code>, <code>bakeoff/opus-5-5</code> and <code>bakeoff/sonnet-5-5</code>. Check one out and run:</p>
+<p>The <a href="https://github.com/timboldt/spaghetti-junction/tree/main/bakeoff/round-1">full results</a> are on GitHub, and each entry is a branch: <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/opus-5-6"><code>bakeoff/opus-5-6</code></a>, <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/sonnet-5-6"><code>bakeoff/sonnet-5-6</code></a>, <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/opus-5-5"><code>bakeoff/opus-5-5</code></a> and <a href="https://github.com/timboldt/spaghetti-junction/tree/bakeoff/sonnet-5-5"><code>bakeoff/sonnet-5-5</code></a>. Check one out and run:</p>
 <pre>cargo run --release -p cli -- --roads 4 --seed 7301 --svg out.svg --json out.json</pre>
 </div></section>
 </main>

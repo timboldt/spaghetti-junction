@@ -5,6 +5,7 @@
   score.py --usage-only MODEL_DIR   print cost, tokens and time for one entry
 """
 import argparse, collections, csv, html, json, os, random, shutil, string, subprocess, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from check import check
@@ -29,8 +30,9 @@ def usage(d):
         elif ev.get("type") == "assistant":
             for part in ev.get("message", {}).get("content", []):
                 text = json.dumps(part.get("input", "")) if isinstance(part, dict) else ""
+                text = text.replace(str(d), "")
                 touched += any(f"{o}/" in text for o in others) or "bakeoff/score" in text \
-                    or "bakeoff/check" in text
+                    or "bakeoff/check" in text or "spaghetti-junction/" in text
     models = result.get("modelUsage") or {}
     total = lambda k: sum(m.get(k, 0) for m in models.values()) if models else None
     minutes = lambda ms: round(ms / 60000, 1) if ms is not None else None
@@ -89,28 +91,30 @@ def build(d):
     return (found[-1], src) if p.returncode == 0 and found else (None, src)
 
 
-def score(d, roads, seeds):
+def score(d, cases, jobs):
     binary, repo = build(d)
     if not binary:
         return {"built": "no"}, []
     out = d / "generated"
     out.mkdir(exist_ok=True)
+    draw = lambda case: generate(binary, repo, *case, out / "n{}-s{}".format(*case))
+    with ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(draw, cases))
     rows, times = [], []
-    for n in roads:
-        for s in seeds:
-            stem = out / f"n{n}-s{s}"
-            status, took, detail = generate(binary, repo, n, s, stem)
-            problems = []
-            if status == "ok":
-                try:
-                    problems = check(json.loads(stem.with_suffix(".json").read_text()), n, s)
-                except ValueError as e:
-                    problems = [("format", f"unreadable JSON: {e}")]
-                status = "invalid" if problems else "valid"
-            times.append(took)
-            rows.append({"roads": n, "seed": s, "status": status, "seconds": round(took, 2),
-                         "problems": "; ".join(f"{k}: {v}" for k, v in problems) or detail})
-    n, s = roads[0], seeds[0]
+    for (n, s), (status, took, detail) in zip(cases, results):
+        if jobs > 1 and took > LIMIT / 2:
+            status, took, detail = draw((n, s))  # slow while sharing the machine: time it alone
+        problems = []
+        if status == "ok":
+            try:
+                problems = check(json.loads((out / f"n{n}-s{s}.json").read_text()), n, s)
+            except ValueError as e:
+                problems = [("format", f"unreadable JSON: {e}")]
+            status = "invalid" if problems else "valid"
+        times.append(took)
+        rows.append({"roads": n, "seed": s, "status": status, "seconds": round(took, 2),
+                     "problems": "; ".join(f"{k}: {v}" for k, v in problems) or detail})
+    n, s = cases[0]
     first, again = out / f"n{n}-s{s}", out / "repeat"
     same = generate(binary, repo, n, s, again)[0] == "ok" and all(
         first.with_suffix(x).exists() and first.with_suffix(x).read_bytes() == again.with_suffix(x).read_bytes()
@@ -118,13 +122,16 @@ def score(d, roads, seeds):
     counts = collections.Counter(r["status"] for r in rows)
     kinds = collections.Counter(k for r in rows if r["status"] == "invalid"
                                 for k in {p.split(":")[0] for p in r["problems"].split("; ")})
+    size = collections.Counter(n for n, _ in cases)
+    good = collections.Counter(r["roads"] for r in rows if r["status"] == "valid")
     return {"built": "yes", "valid": f"{counts['valid']}/{len(rows)}",
+            "valid_by_roads": " ".join(f"{n}:{good[n]}/{size[n]}" for n in size),
             "failures": " ".join(f"{k}={v}" for k, v in sorted(counts.items()) if k != "valid"),
             "problem_kinds": " ".join(f"{k}={v}" for k, v in kinds.most_common()),
             "median_sec": sorted(times)[len(times) // 2], "repeatable": "yes" if same else "no"}, rows
 
 
-def blind(root, entries, roads, seeds):
+def blind(root, entries, cases):
     """Contact sheet with the models shuffled behind letters. The key is a separate file."""
     out = root / "blind"
     if out.exists():
@@ -136,14 +143,13 @@ def blind(root, entries, roads, seeds):
     for letter, d in zip(string.ascii_uppercase, order):
         key[letter] = d.name
         body.append(f"<h2>{letter}</h2><div>")
-        for n in roads:
-            for s in seeds:
-                name, svg = f"{letter}-n{n}-s{s}.png", d / "generated" / f"n{n}-s{s}.svg"
-                ok = svg.exists() and subprocess.run(
-                    ["rsvg-convert", "-w", "900", svg, "-o", out / name], capture_output=True).returncode == 0
-                cap = html.escape(f"{letter}: {n} roads, seed {s}")
-                body.append(f"<figure><a href='{name}'><img src='{name}' alt='{cap}'></a><figcaption>{cap}</figcaption></figure>"
-                            if ok else f"<figure class=none>No picture<figcaption>{cap}</figcaption></figure>")
+        for n, s in cases:
+            name, svg = f"{letter}-n{n}-s{s}.png", d / "generated" / f"n{n}-s{s}.svg"
+            ok = svg.exists() and subprocess.run(
+                ["rsvg-convert", "-w", "1400", svg, "-o", out / name], capture_output=True).returncode == 0
+            cap = html.escape(f"{letter}: {n} roads, seed {s}")
+            body.append(f"<figure><a href='{name}'><img src='{name}' alt='{cap}'></a><figcaption>{cap}</figcaption></figure>"
+                        if ok else f"<figure class=none>No picture<figcaption>{cap}</figcaption></figure>")
         body.append("</div>")
     (out / "index.html").write_text(
         "<!doctype html><meta charset=utf-8><title>Blind comparison</title><style>body{font:16px system-ui;margin:2rem}"
@@ -157,9 +163,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path)
     ap.add_argument("--usage-only", action="store_true")
-    ap.add_argument("--roads", type=int, nargs="+", default=[3, 4])
+    ap.add_argument("--roads", nargs="+", default=["3", "4"], help="road counts, each with an optional number of seeds, as in 8:25")
     ap.add_argument("--first-seed", type=int, default=7301)
-    ap.add_argument("--seeds", type=int, default=50, help="seeds per road count")
+    ap.add_argument("--seeds", type=int, default=50, help="seeds per road count, unless given")
+    ap.add_argument("--jobs", type=int, default=1, help="pictures to generate at once")
     ap.add_argument("--pictures", type=int, default=3, help="blind pictures per road count")
     a = ap.parse_args()
     root = a.folder.resolve()
@@ -170,11 +177,13 @@ def main():
     entries = sorted(p.parent for p in root.glob("*/transcript.jsonl"))
     if not entries:
         ap.error(f"no entries in {root}")
-    seeds = list(range(a.first_seed, a.first_seed + a.seeds))
+    sizes = [(int(n), int(c or a.seeds)) for n, _, c in (r.partition(":") for r in a.roads)]
+    cases = [(n, a.first_seed + k) for n, c in sizes for k in range(c)]
+    shown = [(n, a.first_seed + k) for n, c in sizes for k in range(min(c, a.pictures))]
     table = []
     for i, d in enumerate(entries, 1):
         print(f"Scoring entry {i} of {len(entries)}...", flush=True)
-        summary, rows = score(d, a.roads, seeds)
+        summary, rows = score(d, cases, a.jobs)
         table.append({**usage(d), **summary})
         with open(d / "seeds.csv", "w", newline="") as f:
             w = csv.DictWriter(f, ["roads", "seed", "status", "seconds", "problems"])
@@ -185,7 +194,7 @@ def main():
         w = csv.DictWriter(f, cols)
         w.writeheader()
         w.writerows(table)
-    page = blind(root, entries, a.roads, seeds[:a.pictures])
+    page = blind(root, entries, shown)
     print(f"Rank the pictures first: {page}\nThen open: {root / 'blind-key.json'}\n      and: {root / 'results.csv'}")
 
 

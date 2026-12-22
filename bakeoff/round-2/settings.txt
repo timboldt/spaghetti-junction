@@ -1,0 +1,7 @@
+base claude-opus-5-6=321609efbfac005883c87047ea3070d1ab37d346
+base claude-sonnet-5-6=11b2adccb45dce99bbd36edd629b44fbd78852d0
+order=claude-opus-5-6 claude-sonnet-5-6
+effort=medium
+budget_usd=25
+claude=2.1.354 (Claude Code)
+cargo=cargo 1.98.0 (797e8a9bc 2026-08-05)

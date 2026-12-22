@@ -19,7 +19,7 @@ fn effort(roads: usize) -> (u64, u64) {
         3 => (3_000_000, 500_000),
         4 => (5_000_000, 1_500_000),
         5..=8 => (16_000_000, 4_000_000),
-        _ => (30_000_000, 6_000_000),
+        _ => (30_000_000, 4_500_000),
     }
 }
 /// Most rounds after the first ...
@@ -44,7 +44,7 @@ fn taste(seed: u64) -> Taste {
         loopiness: look.range(500.0, 1500.0),
         loop_ramp: look.range(500.0, 2800.0),
         knot: 0.3,
-        wobble: 130.0,
+        wobble: 260.0,
         drive: 0.5,
     }
 }
@@ -271,7 +271,7 @@ impl Growth<'_> {
             cost += c.ds * (1.0 + t.gentle * (215.0 * turn / c.ds).powi(2));
         }
         // Turning one way and back again is a wobble.
-        cost += 350.0 * (turning - f64::abs(net_turn));
+        cost += 700.0 * (turning - f64::abs(net_turn));
         // Nobody likes a tour of the county.
         let direct = net.entry(st.origin).dist(net.exit(st.dest));
         cost += 1.5 * (st.before + c.len + st.after - 1.3 * direct - 400.0).max(0.0);

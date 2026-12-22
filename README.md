@@ -15,8 +15,28 @@ cargo check -p web --target wasm32-unknown-unknown   # web crate is a stub for n
 ```
 
 - `crates/core` does the work, `crates/cli` is the command line and `crates/web` is a stub.
+- Any road count from 3 to 12 works. On an 8-core Mac a picture takes about 2 s for 3 roads, 5 s for 4,
+  14 to 19 s for 5 to 8 and 28 s for 12, using all cores.
 - `crates/shots.sh 4 1 2 3` renders 4-road seeds 1, 2 and 3 to PNG files in `target/out`. Build `cli` first.
 - Exit code 0 on success, 2 if a seed can't be routed, with the reason on stderr.
-- `PLAN.md` describes the approach and the JSON format. Steps 1 to 3 are done.
+- `PLAN.md` describes the approach and the JSON format. Steps 1 to 4 are done.
+- `cargo run --release -p interchange-core --example sweep -- 8 1 20` routes 8-road seeds 1 to 20 and
+  prints success rate, cost, trip lengths and bend changes. `python3 crates/check_json.py FILE...` is an
+  independent check of the JSON.
+
+## How it grows
+
+1. **Freeways** (`place.rs`): opposite roads pair up. Out of many layouts, keep the one whose freeways
+   cross furthest apart and least slanted, so there is no single knot in the middle.
+2. **Growth** (`grow.rs`, `search.rs`): connections are added one at a time, each by a best-first search
+   over position and heading. A ramp may go where others are in the way, at a price; those are torn out
+   and routed again. The price rises each time, so the fighting dies down.
+3. **Improvement**: the worst ramps, alone or with a few neighbors, are torn out and rerouted, and only
+   changes that make the whole picture better are kept. Eight growths run side by side, and copies of
+   the leaders replace those that fall behind.
+
+Effort is counted in map lookups, not seconds, so a seed always gives the same bytes. The one exception
+is a safety net: after 42 s the program settles for the best finished picture. That should only happen
+on a slow or very busy machine.
 
 The original TypeScript demo was removed; it's still in the git history at commit `b5e52d6`.

@@ -394,7 +394,7 @@ impl Pricer<'_> {
     /// One arc through `turn` radians. Loops are expected to be slow and tight.
     fn sweep(&self, k: f64, turn: f64) -> f64 {
         let len = turn / k.abs();
-        if turn > 3.4 { self.0.loop_ramp + len * (1.0 + 0.25 * self.0.gentle * (TIGHTEST * k).powi(2)) } else { self.arc(k, len) }
+        if turn > 3.4 { self.0.loop_ramp + len * (1.8 + 0.25 * self.0.gentle * (TIGHTEST * k).powi(2)) } else { self.arc(k, len) }
     }
     /// Changing the wheel angle; going straight from left to right costs double.
     fn steer(&self, k0: f64, k1: f64) -> f64 {

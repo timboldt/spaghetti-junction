@@ -27,6 +27,8 @@ const ROUTES: [&str; 12] = [
     "#b5533c", "#2f6f9f", "#5b8a3a", "#8a5aa0", "#b8862b", "#2b8a86", "#a84a72", "#5a62b0", "#7a6a3a", "#3f7f5f",
     "#9a5f4a", "#4f6f8f",
 ];
+/// Overlap between an added lane and the ramp that continues it, to hide the joint.
+const SEAM: f64 = 18.0;
 /// Where the solid lines of a ramp and its parent part, measured from the split.
 const NOSE: f64 = 165.0;
 
@@ -134,7 +136,7 @@ fn aux(st: &Strand, s: f64, side: f64) -> f64 {
     for (i, e) in st.events.iter().enumerate() {
         let (a, b) = st.aux_range(i);
         // A few feet of overlap hides the seam where the ramp takes over.
-        let (a0, b0) = if e.merge { (a - 3.0, b) } else { (a, b + 3.0) };
+        let (a0, b0) = if e.merge { (a - SEAM, b) } else { (a, b + SEAM) };
         if e.side.sign() != side || s < a0 || s > b0 {
             continue;
         }
@@ -226,7 +228,7 @@ fn markings(net: &Network, i: usize, a: f64, b: f64, o: &mut String) {
         // Between a ramp and its parent there is no solid line until the gore.
         let open = |s: f64| {
             st.events.iter().any(|e| {
-                e.side.sign() == side && if e.merge { s > e.s - NOSE && s < e.s } else { s > e.s && s < e.s + NOSE }
+                e.side.sign() == side && if e.merge { s > e.s - NOSE && s < e.s - SEAM / 2.0 } else { s > e.s + SEAM / 2.0 && s < e.s + NOSE }
             })
         };
         let attached = |s: f64| {

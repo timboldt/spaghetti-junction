@@ -26,7 +26,8 @@ impl Pose {
     }
 
     pub fn dist(self, o: Pose) -> f64 {
-        (self.x - o.x).hypot(self.y - o.y)
+        let (dx, dy) = (self.x - o.x, self.y - o.y);
+        (dx * dx + dy * dy).sqrt()
     }
 
     pub fn reversed(self) -> Pose {
@@ -34,9 +35,23 @@ impl Pose {
     }
 }
 
+/// Wrap to [0, tau). Quick for angles that are nearly there already.
+pub fn turn(mut a: f64) -> f64 {
+    if a.abs() > 40.0 {
+        a = a.rem_euclid(TAU);
+    }
+    while a < 0.0 {
+        a += TAU;
+    }
+    while a >= TAU {
+        a -= TAU;
+    }
+    a
+}
+
 /// Wrap to (-pi, pi].
 pub fn wrap(a: f64) -> f64 {
-    let r = a.rem_euclid(TAU);
+    let r = turn(a);
     if r > PI {
         r - TAU
     } else {

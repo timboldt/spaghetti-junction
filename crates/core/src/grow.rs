@@ -3,27 +3,34 @@
 //! ugliest ramps are torn out and rerouted, and changes that help are kept.
 
 use crate::curve::wrap;
-use crate::graph::{all_movements, Movement, Side};
-use crate::network::{End, Network};
+use crate::graph::{all_movements, Side};
+use crate::network::{Crossing, End, Network};
 use crate::place::{plan, Plan};
 use crate::rng::Rng;
 use crate::search::{find_ramp, Taste, KNOT};
 
-/// Independent growths per picture; the best one wins.
-pub const ATTEMPTS: u64 = 8;
+/// Growths carried on side by side per picture; the best one wins.
+const TEAM: u64 = 8;
 
-/// Total effort per growth, in map lookups. Counted, not timed, so that the output never
-/// depends on the machine.
-fn effort(roads: usize) -> u64 {
+/// Effort per growth, in map lookups: for the first round, and for each one after it. Counted,
+/// not timed, so that the output never depends on the machine.
+fn effort(roads: usize) -> (u64, u64) {
     match roads {
-        3 => 6_000_000,
-        4 => 14_000_000,
-        5..=8 => 40_000_000,
-        _ => 60_000_000,
+        3 => (3_000_000, 500_000),
+        4 => (5_000_000, 1_500_000),
+        5..=8 => (16_000_000, 4_000_000),
+        _ => (40_000_000, 5_000_000),
     }
 }
+/// Rounds of improvement after the first ...
+const ROUNDS: usize = 6;
+/// ... and extra ones allowed if nothing is finished by then.
+const LATE: usize = 6;
 
-type Outcome = Result<(f64, Network), Vec<Movement>>;
+type Trip = (usize, usize);
+
+/// The price of tearing out a ramp, the first time.
+const TEAR: f64 = 1500.0;
 
 fn taste(seed: u64) -> Taste {
     let mut look = Rng::new(seed, 2);
@@ -34,63 +41,227 @@ fn taste(seed: u64) -> Taste {
         loopiness: look.range(500.0, 1500.0),
         loop_ramp: look.range(500.0, 2800.0),
         knot: 0.3,
-        drive: 0.4,
+        wobble: 130.0,
+        drive: 0.5,
     }
 }
 
-struct Grower<'a> {
+/// One picture in progress.
+#[derive(Clone)]
+struct Growth<'a> {
     plan: &'a Plan,
     taste: Taste,
+    rng: Rng,
+    /// How much to shuffle the order of growth.
+    noise: f64,
+    easy_first: bool,
+    net: Network,
+    /// Trips still to be routed; the last one is next.
+    todo: Vec<Trip>,
+    /// Ramps that may still be torn out before starting over.
+    tears: usize,
+    /// How bad the picture is, and each strand's share. Only once `todo` is empty.
+    score: (f64, Vec<f64>),
     /// How often each trip's ramp was torn out; ones that keep getting in the way cost more.
     torn: Vec<f64>,
+    /// Most that each trip's ramp may cost.
+    limits: Vec<f64>,
+    /// How often no way was found for each trip.
+    failed: Vec<usize>,
+    stuck: Vec<Trip>,
     work: u64,
-    /// Work at which to give up.
-    budget: u64,
+    tried: usize,
+    kept: usize,
 }
 
-impl Grower<'_> {
+/// Why routing stopped.
+enum Halt {
+    Stuck,
+    Beaten,
+    Tired,
+}
+
+impl Growth<'_> {
+    fn new(plan: &Plan, seed: u64, k: u64) -> Growth<'_> {
+        let n = plan.roads.len();
+        let mut g = Growth {
+            plan,
+            taste: taste(seed),
+            rng: Rng::new(seed, 100 + k),
+            noise: 0.6 + 0.35 * k as f64,
+            easy_first: k % 4 == 3,
+            net: Network::new(plan.clone()),
+            todo: vec![],
+            tears: 0,
+            score: (f64::INFINITY, vec![]),
+            torn: vec![0.0; n * n],
+            limits: vec![f64::INFINITY; n * n],
+            failed: vec![0; n * n],
+            stuck: vec![],
+            work: 0,
+            tried: 0,
+            kept: 0,
+        };
+        g.restart();
+        g
+    }
+
+    fn restart(&mut self) {
+        let n = self.plan.roads.len();
+        let through = |m: Trip| self.plan.trunks.iter().any(|t| (t.0, t.1) == m || (t.1, t.0) == m);
+        let trips: Vec<Trip> = all_movements(n).iter().map(|m| (m.from, m.to)).filter(|&m| !through(m)).collect();
+        let mut todo: Vec<(f64, Trip)> = trips.iter().map(|&m| (self.rank(m) + self.rng.range(0.0, self.noise), m)).collect();
+        // Left turns first: they are the hard ones, and right turns fit in around them. A
+        // few growths go the other way round, for layouts where that is what works.
+        todo.sort_by(|a, b| if self.easy_first { a.0.total_cmp(&b.0) } else { b.0.total_cmp(&a.0) });
+        self.todo = todo.into_iter().map(|t| t.1).collect();
+        self.net = Network::new(self.plan.clone());
+        self.tears = 12 * n;
+    }
+
     /// How hard a trip is to route: long left turns first.
-    fn rank(&self, m: (usize, usize)) -> f64 {
+    fn rank(&self, m: Trip) -> f64 {
         let r = &self.plan.roads;
         let turn = wrap(r[m.1].pose.th + std::f64::consts::PI - r[m.0].pose.th);
         if turn > 0.0 { 2.0 + turn } else { -turn }
     }
 
-    /// Route all of `todo`, tearing out and requeueing whatever is in the way.
-    fn route(&mut self, net: &mut Network, mut todo: Vec<(usize, usize)>, mut tears: usize) -> Result<(), (usize, usize)> {
+    /// Route the trips in `todo`, tearing out and requeueing whatever is in the way. Stops
+    /// when the picture gets worse than `bound` or the work passes `until`.
+    fn route(&mut self, bound: f64, until: u64) -> Result<(), Halt> {
         let n = self.plan.roads.len();
-        todo.reverse();
-        while let Some(m) = todo.pop() {
-            if self.work > self.budget {
-                return Err(m);
+        while let Some(&m) = self.todo.last() {
+            if self.work > until {
+                return Err(Halt::Tired);
             }
-            let mut found = find_ramp(net, &self.taste, m.0, m.1, None, &mut self.work);
-            if found.is_none() && tears > 0 {
-                tears -= 1;
-                let mut price = vec![0.0; net.strands.len()];
-                for i in (0..net.strands.len()).rev() {
-                    let st = &net.strands[i];
-                    price[i] += 700.0 * (1.0 + self.torn[st.origin * n + st.dest]);
+            let price = (self.tears > 0).then(|| {
+                let mut price = vec![0.0; self.net.strands.len()];
+                for i in (0..price.len()).rev() {
+                    let st = &self.net.strands[i];
+                    price[i] += TEAR * (1.0 + self.torn[st.origin * n + st.dest]);
                     let up = price[i];
-                    net.parents(i).for_each(|p| price[p] += 0.6 * up);
+                    self.net.parents(i).for_each(|p| price[p] += 0.6 * up);
                 }
-                found = find_ramp(net, &self.taste, m.0, m.1, Some(price), &mut self.work);
-            }
-            let found = found.ok_or(m)?;
-            net.add(found.strand);
-            if !found.rips.is_empty() {
-                let mut lost = net.remove(&found.rips);
+                price
+            });
+            let rips = match find_ramp(&self.net, &self.taste, m.0, m.1, price, self.limits[m.0 * n + m.1], &mut self.work) {
+                Some(found) => {
+                    self.todo.pop();
+                    self.net.add(found.strand);
+                    found.rips
+                }
+                None => {
+                    // Boxed in by freeways or by ramps it depends on. Leave it for last, when
+                    // there will be more ramps to share; failing that, clear out one that
+                    // shares an end with it.
+                    if self.tears == 0 {
+                        self.stuck.push(m);
+                        return Err(Halt::Stuck);
+                    }
+                    self.tears -= 1;
+                    let failed = &mut self.failed[m.0 * n + m.1];
+                    *failed += 1;
+                    if *failed % 2 == 1 && self.todo.len() > 1 {
+                        self.todo.rotate_right(1);
+                        continue;
+                    }
+                    let kin = |i: &usize| {
+                        let st = &self.net.strands[*i];
+                        st.lanes == 1 && (st.origin == m.0 || st.dest == m.1)
+                    };
+                    let kin: Vec<usize> = (0..self.net.strands.len()).filter(kin).collect();
+                    if kin.is_empty() {
+                        self.todo.rotate_right(1);
+                        continue;
+                    }
+                    vec![kin[(self.rng.unit() * kin.len() as f64) as usize]]
+                }
+            };
+            if !rips.is_empty() {
+                self.tears = self.tears.saturating_sub(1);
+                let mut lost: Vec<Trip> = self.net.remove(&rips).iter().map(|s| (s.origin, s.dest)).collect();
                 lost.iter().for_each(|l| self.torn[l.0 * n + l.1] += 1.0);
-                lost.sort_by(|a, b| self.rank(*a).total_cmp(&self.rank(*b)));
-                todo.extend(lost);
+                lost.sort_by(|a, b| self.rank(*b).total_cmp(&self.rank(*a)));
+                let at = if self.todo.last() == Some(&m) { self.todo.len() - 1 } else { self.todo.len() };
+                self.todo.splice(at..at, lost);
+            }
+            if bound.is_finite() && self.evaluate().0 >= bound {
+                return Err(Halt::Beaten);
             }
         }
         Ok(())
     }
 
+    /// Carry on for this much work: finish growing, then improve.
+    fn advance(&mut self, effort: u64) {
+        let until = self.work + effort;
+        while !self.todo.is_empty() {
+            match self.route(f64::INFINITY, until) {
+                Ok(()) => self.score = self.evaluate(),
+                Err(Halt::Tired) => return,
+                Err(_) => self.restart(),
+            }
+        }
+        while self.work < until {
+            self.improve(until);
+        }
+    }
+
+    /// Tear out a ramp or a few, the worst ones most often, and keep the result if it is better.
+    fn improve(&mut self, until: u64) {
+        let net = &self.net;
+        let mut hanging = vec![1.0; net.strands.len()];
+        for i in (0..hanging.len()).rev() {
+            net.parents(i).for_each(|p| hanging[p] += hanging[i]);
+        }
+        let odds: Vec<f64> = self.score.1.iter().zip(&hanging).map(|(s, h)| if *h > 12.0 { 0.0 } else { s * s / h }).collect();
+        let mut pick = self.rng.unit() * odds.iter().sum::<f64>();
+        let Some(i) = odds.iter().position(|o| { pick -= o; pick < 0.0 }) else {
+            self.work += 1000;
+            return;
+        };
+        self.tried += 1;
+        let mut trial = self.clone();
+        let mut out = vec![i];
+        // Often the way is blocked by a neighbor, so move a few together.
+        let near: Vec<usize> = (0..net.strands.len())
+            .filter(|&j| {
+                let (a, b) = (&net.strands[i], &net.strands[j]);
+                let touch = |c: &Crossing| (c.upper, c.lower) == (i, j) || (c.lower, c.upper) == (i, j);
+                j != i && b.lanes == 1 && hanging[j] < 6.0 && (a.origin == b.origin || a.dest == b.dest || net.crossings.iter().any(touch))
+            })
+            .collect();
+        for _ in 0..(self.rng.unit() * 4.0) as usize {
+            if !near.is_empty() {
+                out.push(near[(self.rng.unit() * near.len() as f64) as usize]);
+            }
+        }
+        let n = self.plan.roads.len();
+        trial.todo.clear();
+        for st in trial.net.remove(&out) {
+            trial.limits[st.origin * n + st.dest] = st.cost * 1.25 + 500.0;
+            trial.todo.push((st.origin, st.dest));
+        }
+        trial.todo.sort_by(|a, b| self.rank(*b).total_cmp(&self.rank(*a)));
+        if self.rng.unit() < 0.5 {
+            let (j, last) = ((self.rng.unit() * trial.todo.len() as f64) as usize, trial.todo.len() - 1);
+            trial.todo.swap(j, last);
+        }
+        trial.tears = if self.rng.unit() < 0.3 { 2 } else { 0 };
+        let better = trial.route(self.score.0, until).is_ok();
+        self.work = trial.work.max(self.work + 1);
+        self.rng = trial.rng.clone();
+        if better {
+            self.kept += 1;
+            self.net = trial.net;
+            self.score = self.evaluate();
+        }
+    }
+
     /// The price of each strand's shape and position, bridges aside.
-    fn shape(&self, net: &Network, i: usize) -> f64 {
-        let (st, t) = (&net.strands[i], &self.taste);
+    fn shape(&self, i: usize) -> f64 {
+        let (net, t) = (&self.net, &self.taste);
+        let st = &net.strands[i];
         if st.lanes > 1 {
             return 0.0;
         }
@@ -104,6 +275,9 @@ impl Grower<'_> {
         }
         // Turning one way and back again is a wobble.
         cost += 350.0 * (turning - f64::abs(net_turn));
+        // Nobody likes a tour of the county.
+        let direct = net.entry(st.origin).dist(net.exit(st.dest));
+        cost += 1.5 * (st.before + c.len + st.after - 1.3 * direct - 400.0).max(0.0);
         cost += (t.loopiness + t.loop_ramp) * (f64::abs(net_turn) - 3.3).max(0.0);
         for e in [st.start, st.end] {
             if let End::Join { strand, side, .. } = e {
@@ -116,8 +290,9 @@ impl Grower<'_> {
     }
 
     /// How bad the whole picture is, and each strand's share.
-    fn score(&self, net: &Network) -> (f64, Vec<f64>) {
-        let mut share: Vec<f64> = (0..net.strands.len()).map(|i| self.shape(net, i)).collect();
+    fn evaluate(&self) -> (f64, Vec<f64>) {
+        let net = &self.net;
+        let mut share: Vec<f64> = (0..net.strands.len()).map(|i| self.shape(i)).collect();
         for c in &net.crossings {
             let near = net.crossings.iter().filter(|d| (c.x - d.x).abs() < KNOT && (c.y - d.y).abs() < KNOT).count() - 1;
             let cost = self.taste.crossing * (1.0 + 2.0 * c.angle.cos().powi(2) + 0.6 * self.taste.knot * near as f64);
@@ -132,60 +307,7 @@ impl Grower<'_> {
     }
 }
 
-/// One complete growth: the network and how bad it is, or the trips that couldn't be made.
-pub fn attempt(plan: &Plan, seed: u64, k: u64) -> Outcome {
-    let n = plan.roads.len();
-    let mut g = Grower { plan, taste: taste(seed), torn: vec![0.0; n * n], work: 0, budget: effort(n) };
-    let mut rng = Rng::new(seed, 100 + k);
-    let through = |m: &Movement| plan.trunks.iter().any(|t| (t.0, t.1) == (m.from, m.to) || (t.1, t.0) == (m.from, m.to));
-    let all: Vec<(usize, usize)> = all_movements(n).iter().filter(|m| !through(m)).map(|m| (m.from, m.to)).collect();
-    let mut stuck = Vec::new();
-    let mut best: Option<(f64, Vec<f64>, Network)> = None;
-    while best.is_none() && g.work < g.budget {
-        let noise = 0.6 + 0.35 * (k % 8) as f64;
-        let mut todo: Vec<(f64, (usize, usize))> = all.iter().map(|&m| (g.rank(m) + rng.range(0.0, noise), m)).collect();
-        // Left turns first: they are the hard ones, and right turns fit in around them. A
-        // few growths go the other way round, for layouts where that is what works.
-        todo.sort_by(|a, b| if k % 4 == 3 { b.0.total_cmp(&a.0) } else { a.0.total_cmp(&b.0) });
-        let mut net = Network::new(plan.clone());
-        match g.route(&mut net, todo.into_iter().map(|t| t.1).collect(), 6 * n) {
-            Ok(()) => {
-                let (total, share) = g.score(&net);
-                best = Some((total, share, net));
-            }
-            Err(m) => stuck.push(Movement { from: m.0, to: m.1 }),
-        }
-    }
-    let Some((mut total, mut share, mut net)) = best else { return Err(stuck) };
-
-    while g.work < g.budget {
-        // Pick a ramp to redo, the worst ones most often.
-        let sum: f64 = share.iter().map(|s| s * s).sum();
-        let mut pick = rng.unit() * sum;
-        let i = share.iter().position(|s| { pick -= s * s; pick < 0.0 }).unwrap_or(share.len() - 1);
-        let mut trial = net.clone();
-        let mut lost = trial.remove(&[i]);
-        if lost.len() > 12 {
-            continue;
-        }
-        if rng.unit() < 0.5 {
-            lost.sort_by(|a, b| g.rank(*a).total_cmp(&g.rank(*b)));
-        }
-        if rng.unit() < 0.5 && lost.len() > 1 {
-            let j = (rng.unit() * lost.len() as f64) as usize;
-            lost.swap(0, j);
-        }
-        if g.route(&mut trial, lost, 2).is_ok() {
-            let (t, s) = g.score(&trial);
-            if t < total {
-                (total, share, net) = (t, s, trial);
-            }
-        }
-    }
-    Ok((total, net))
-}
-
-/// Best of all attempts, or the connections that couldn't be made.
+/// Best of all growths, or the connections that couldn't be made.
 pub fn grow(n: usize, seed: u64) -> Result<Network, String> {
     grow_with(n, seed, run_parallel).map(|b| b.1)
 }
@@ -195,41 +317,62 @@ pub fn grow_serial(n: usize, seed: u64) -> Result<(f64, Network), String> {
     grow_with(n, seed, run_serial)
 }
 
-type Runner = fn(&Plan, u64) -> Vec<Outcome>;
+type Runner = fn(&mut [Growth], u64);
 
 fn grow_with(n: usize, seed: u64, run: Runner) -> Result<(f64, Network), String> {
     let plan = plan(n, seed);
-    let mut stuck: Vec<Movement> = Vec::new();
-    let mut best: Option<(f64, Network)> = None;
-    for outcome in run(&plan, seed) {
-        match outcome {
-            Ok(found) if best.as_ref().is_none_or(|b| found.0 < b.0) => best = Some(found),
-            Err(list) => stuck.extend(list),
-            _ => {}
+    let mut team: Vec<Growth> = (0..TEAM).map(|k| Growth::new(&plan, seed, k)).collect();
+    let (first, more) = effort(n);
+    run(&mut team, first);
+    let mut late = 0;
+    let mut round = 0;
+    while round < ROUNDS {
+        let done = team.iter().filter(|g| g.score.0.is_finite()).count();
+        if done == 0 {
+            late += 1;
+            if late > LATE {
+                break;
+            }
+        } else {
+            round += 1;
+            // The leaders carry on, and take the places of those that fell behind.
+            team.sort_by(|a, b| a.score.0.total_cmp(&b.score.0));
+            let keep = done.min(if round == ROUNDS { 2 } else { TEAM as usize / 2 });
+            for i in keep..team.len() {
+                team[i] = team[i % keep].clone();
+                team[i].rng = Rng::new(seed, 1000 * round as u64 + i as u64);
+            }
         }
+        run(&mut team, more);
+        if std::env::var("DBG").is_ok() { eprintln!("  {:.0?} {:?}", team.iter().map(|g| g.failed.iter().sum::<usize>()).collect::<Vec<_>>(), team.iter().map(|g| (g.todo.len(), g.tears, g.torn.iter().sum::<f64>() as i64)).collect::<Vec<_>>()); }
     }
-    best.ok_or_else(|| {
-        let mut list: Vec<String> = stuck.iter().map(|m| format!("{} to {}", m.from, m.to)).collect();
-        list.sort();
-        list.dedup();
-        format!("no room for a ramp in any of {ATTEMPTS} growths (stuck on road {})", list.join(", road "))
-    })
+    if std::env::var("DBG").is_ok() { eprintln!("late {late} seed {seed} tried {} kept {} {:?}", team[0].tried, team[0].kept, team.iter().map(|g| g.score.0 as i64).collect::<Vec<_>>()); }
+    let mut stuck: Vec<Trip> = team.iter().flat_map(|g| g.stuck.iter().chain(g.todo.last()).copied()).collect();
+    let best = team.into_iter().min_by(|a, b| a.score.0.total_cmp(&b.score.0)).expect("a growth");
+    if best.score.0.is_finite() {
+        return Ok((best.score.0, best.net));
+    }
+    stuck.sort();
+    stuck.dedup();
+    let list: Vec<String> = stuck.iter().map(|m| format!("{} to {}", m.0, m.1)).collect();
+    Err(format!("no room for a ramp in any of {TEAM} growths (stuck on road {})", list.join(", road ")))
 }
 
-fn run_serial(plan: &Plan, seed: u64) -> Vec<Outcome> {
-    (0..ATTEMPTS).map(|k| attempt(plan, seed, k)).collect()
+fn run_serial(team: &mut [Growth], effort: u64) {
+    team.iter_mut().for_each(|g| g.advance(effort));
 }
 
-/// One thread per attempt, collected in order so results don't depend on timing.
+/// One thread per growth. They never talk to each other, so results don't depend on timing.
 #[cfg(not(target_arch = "wasm32"))]
-fn run_parallel(plan: &Plan, seed: u64) -> Vec<Outcome> {
+fn run_parallel(team: &mut [Growth], effort: u64) {
     std::thread::scope(|scope| {
-        let hands: Vec<_> = (0..ATTEMPTS).map(|k| scope.spawn(move || attempt(plan, seed, k))).collect();
-        hands.into_iter().map(|h| h.join().expect("growth thread panicked")).collect()
-    })
+        for g in team {
+            scope.spawn(move || g.advance(effort));
+        }
+    });
 }
 
 #[cfg(target_arch = "wasm32")]
-fn run_parallel(plan: &Plan, seed: u64) -> Vec<Outcome> {
-    run_serial(plan, seed)
+fn run_parallel(team: &mut [Growth], effort: u64) {
+    run_serial(team, effort)
 }

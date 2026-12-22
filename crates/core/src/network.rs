@@ -47,6 +47,8 @@ pub struct Strand {
     pub events: Vec<Event>,
     pub origin: usize,
     pub dest: usize,
+    /// What it cost when it was laid.
+    pub cost: f64,
     /// Distance already driven from the page edge to the start of this strand ...
     pub before: f64,
     /// ... and still to drive from its end.
@@ -168,6 +170,7 @@ impl Network {
                     events: vec![],
                     origin: from,
                     dest: to,
+                    cost: 0.0,
                     before: 0.0,
                     after: 0.0,
                 });
@@ -211,6 +214,29 @@ impl Network {
         self.strands.push(strand);
     }
 
+    /// Trip length over straight-line distance, for the trip each ramp was built for.
+    pub fn detours(&self) -> Vec<f64> {
+        let ramps = self.strands.iter().filter(|s| s.lanes == 1);
+        ramps.map(|s| (s.before + s.curve.len + s.after) / self.entry(s.origin).dist(self.exit(s.dest))).collect()
+    }
+
+    /// How often ramps change from bending one way to bending the other.
+    pub fn wobbles(&self) -> usize {
+        let count = |s: &Strand| {
+            let (mut n, mut lean, mut run) = (0, 0.0, 0.0f64);
+            for w in s.curve.pts.windows(2) {
+                let turn = crate::curve::wrap(w[1].th - w[0].th);
+                run = if run * turn < 0.0 { turn } else { run + turn };
+                if run.abs() > 0.08 && run.signum() != lean {
+                    n += 1;
+                    lean = run.signum();
+                }
+            }
+            n as usize - 1
+        };
+        self.strands.iter().filter(|s| s.lanes == 1).map(count).sum()
+    }
+
     /// The strands `i` is attached to.
     pub fn parents(&self, i: usize) -> impl Iterator<Item = usize> {
         let st = &self.strands[i];
@@ -225,8 +251,8 @@ impl Network {
         }
     }
 
-    /// Tear out strands and all that hangs off them. Returns the trips that were lost.
-    pub fn remove(&mut self, which: &[usize]) -> Vec<(usize, usize)> {
+    /// Tear out strands and all that hangs off them. Returns what was lost.
+    pub fn remove(&mut self, which: &[usize]) -> Vec<Strand> {
         let mut gone = vec![false; self.strands.len()];
         for &w in which {
             gone[w] = true;
@@ -237,7 +263,7 @@ impl Network {
         let mut lost = Vec::new();
         for (i, mut st) in std::mem::take(&mut self.strands).into_iter().enumerate() {
             if gone[i] {
-                lost.push((st.origin, st.dest));
+                lost.push(st);
                 continue;
             }
             for e in [&mut st.start, &mut st.end] {

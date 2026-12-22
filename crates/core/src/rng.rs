@@ -1,5 +1,6 @@
 //! Deterministic seeded PRNG (splitmix64). All randomness flows through this.
 
+#[derive(Clone)]
 pub struct Rng(u64);
 
 impl Rng {

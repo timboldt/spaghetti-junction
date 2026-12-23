@@ -30,6 +30,7 @@ main{position:relative;height:100vh}
 #view{height:100%;overflow:auto;display:grid}
 #map{position:relative;margin:auto;aspect-ratio:1;width:calc(min(100vh,100vw - 320px)*var(--zoom,1))}
 #map img{position:absolute;inset:0;width:100%;height:100%}
+#layer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .zoom{position:absolute;right:16px;bottom:16px;display:flex;gap:8px}
 .zoom button{background:var(--sign);width:44px;padding:0;font-size:22px;flex:none}
 @media(max-width:760px){body{display:block}aside{height:auto;position:static}main{height:100vw}#map{width:calc(100vw*var(--zoom,1))}}
@@ -49,6 +50,8 @@ main{position:relative;height:100vh}
   <fieldset id="tools" disabled>
     <div><label for="step">Replay <output id="stepOut"></output></label><input id="step" type="range" min="0" max="1" value="1"></div>
     <div class="row"><button type="button" id="play">Play</button></div>
+    <label class="check"><input id="cars" type="checkbox"> Traffic</label>
+    <div id="busyRow" hidden><label for="busy">How busy</label><input id="busy" type="range" min="5" max="100" value="40"></div>
     <label class="check"><input id="route" type="checkbox"> Color by route</label>
     <div class="row"><button type="button" id="save">Save SVG</button><button type="button" id="share">Copy link</button></div>
   </fieldset>
@@ -56,6 +59,7 @@ main{position:relative;height:100vh}
 </div></aside>
 <main>
   <div id="view" tabindex="0" aria-label="Map"><div id="map"><img id="ground" alt="" hidden><img id="over" alt="The interchange from above" hidden></div></div>
+  <canvas id="layer"></canvas>
   <div class="zoom"><button type="button" id="out" aria-label="Zoom out">−</button><button type="button" id="in" aria-label="Zoom in">+</button></div>
 </main>
 <script id="worker" type="text/plain">
@@ -85,10 +89,174 @@ onmessage = ({ data: d }) => {
     postMessage({ type: 'taken', k, count, last: d.last, ground: count ? text(x.draw(1, count, 0)) : '', over: count ? text(x.draw(2, count, d.route)) : '' });
   } else if (d.type === 'draw') {
     postMessage({ type: 'drawn', k, over: text(x.draw(2, d.count, d.route)) });
+  } else if (d.type === 'traffic') {
+    postMessage({ type: 'traffic', k, data: JSON.parse(text(x.draw(3, count, 0))) });
   } else if (d.type === 'save') {
     postMessage({ type: 'saved', k, all: text(x.draw(0, count, d.route)) });
   }
 };
+</script>
+<script id="traffic">
+// Cars that drive from every entrance to every exit. `d` comes from traffic.rs. Distances are in
+// feet and times in seconds.
+class Traffic {
+  constructor(d, random = Math.random) {
+    Object.assign(this, { d, random, cars: [], waiting: [], next: [], busy: 0.4, time: 0, ids: 0, arrived: 0 });
+    this.lists = d.strands.map(() => []);
+    this.routes = [];
+    for (let from = 0; from < d.roads; from++) {
+      this.routes.push([]);
+      for (let to = 0; to < d.roads; to++) this.routes[from].push(from === to ? null : this.route(from, to));
+      this.next.push(random() * 4);
+    }
+  }
+
+  // The shortest way, as a list of stretches. Every exit on a trip comes before any merge.
+  route(from, to) {
+    const { strands } = this.d;
+    let best = null, bestLength = Infinity;
+    const go = (i, s, enter, merged, legs, length) => {
+      const st = strands[i];
+      if (length > bestLength) return;
+      const leg = { i, from: s, to: st.len, enter, exit: null };
+      const whole = length + st.len - s;
+      if (st.end.road === to && whole < bestLength) { best = [...legs, leg]; bestLength = whole; }
+      if (!merged) for (const e of st.events) if (!e.merge && e.s > s) go(e.child, 0, null, false, [...legs, { ...leg, to: e.s, exit: e }], length + e.s - s);
+      if (st.end.strand !== undefined) {
+        const e = strands[st.end.strand].events.find(e => e.merge && e.child === i);
+        go(st.end.strand, e.s, e, true, [...legs, { ...leg, join: e }], whole);
+      }
+    };
+    strands.forEach((st, i) => { if (st.start.road === from) go(i, 0, null, false, [], 0); });
+    return best;
+  }
+
+  // The lane to be in: 6 ft right or left of the middle on a freeway, the middle on a ramp.
+  lane(car, leg) {
+    if (this.d.strands[leg.i].lanes === 1) return 0;
+    const side = leg.exit ? leg.exit.side : leg.enter ? leg.enter.side : car.side;
+    return side * 6;
+  }
+  beside(leg, e) { return e.side * (this.d.strands[leg.i].lanes === 1 ? 12 : 18); }
+
+  // Where a car is across the road, and the lane it is making for.
+  across(car, leg, s) {
+    const lane = this.lane(car, leg), st = this.d.strands[leg.i];
+    const ease = t => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
+    if (leg.exit) {
+      const e = leg.exit, out = this.beside(leg, e);
+      if (e.from <= 0) return [out, out];
+      const t = (s - e.from) / (0.75 * (e.to - e.from));
+      return [lane + (out - lane) * ease(t), t > -0.3 ? out : lane];
+    }
+    if (leg.enter) {
+      const e = leg.enter, out = this.beside(leg, e);
+      if (e.to >= st.len - 0.2) return [out, out];
+      return [out + (lane - out) * ease((s - e.from) / (0.75 * (e.to - e.from))), lane];
+    }
+    return [lane, lane];
+  }
+
+  at(i, s) {
+    const { every } = this.d, { xy, len } = this.d.strands[i];
+    const last = xy.length / 2 - 1, k = Math.min(last - 1, Math.max(0, Math.floor(s / every)));
+    const start = k * every, t = (s - start) / (Math.min(len, start + every) - start);
+    return [xy[2 * k] + (xy[2 * k + 2] - xy[2 * k]) * t, xy[2 * k + 1] + (xy[2 * k + 3] - xy[2 * k + 1]) * t];
+  }
+  // Middle of the car on the page, and the way it points.
+  pose(car) {
+    const leg = car.legs[0], { len } = this.d.strands[leg.i];
+    const [a, b] = [this.at(leg.i, Math.max(0, car.s - 8)), this.at(leg.i, Math.min(len, car.s + 8))];
+    const th = Math.atan2(b[1] - a[1], b[0] - a[0]), [x, y] = this.at(leg.i, car.s), [off] = this.across(car, leg, car.s);
+    return { x: x - off * Math.sin(th), y: y + off * Math.cos(th), th };
+  }
+  limit(i, s) {
+    const { v } = this.d.strands[i];
+    return v[Math.min(v.length - 1, Math.max(0, Math.round(s / this.d.every)))];
+  }
+
+  spawn(road) {
+    if (!this.waiting[road]) {
+      let to = Math.floor(this.random() * (this.d.roads - 1));
+      if (to >= road) to++;
+      const truck = this.random() < 0.08;
+      this.waiting[road] = { id: this.ids++, road, to, legs: [...this.routes[road][to]], s: 0, v: 0, side: this.random() < 0.6 ? 1 : -1, long: truck ? 48 : 18, pace: truck ? 0.85 : 0.92 + 0.2 * this.random() };
+    }
+    const car = this.waiting[road], leg = car.legs[0], [x] = this.across(car, leg, 0);
+    const ahead = this.cars.filter(c => c.legs[0].i === leg.i && c.s < 260 && Math.abs(this.across(c, c.legs[0], c.s)[0] - x) < 8).sort((a, b) => a.s - b.s)[0];
+    const gap = ahead ? ahead.s - (ahead.long + car.long) / 2 : Infinity;
+    car.v = this.limit(leg.i, 0) * car.pace;
+    if (ahead) car.v = Math.min(car.v, ahead.v + Math.max(0, gap - 40) / 5);
+    if (gap < 25 + 0.6 * car.v) return false;
+    this.cars.push(car);
+    this.waiting[road] = null;
+    return true;
+  }
+
+  step(dt) {
+    const { strands } = this.d, NEAR = 450;
+    this.time += dt;
+    for (let r = 0; r < this.d.roads; r++) {
+      this.next[r] -= dt;
+      if (this.next[r] <= 0) this.next[r] = this.spawn(r) ? -Math.log(1 - 0.98 * this.random()) / (0.02 + 0.55 * this.busy ** 1.5) : 0.4;
+    }
+
+    // Every car is listed on its own road, and on the one it is about to exit to or join, as if
+    // it were there already. That is how cars make room for each other before a merge.
+    for (const l of this.lists) l.length = 0;
+    for (const car of this.cars) {
+      const leg = car.legs[0], [x, aim] = this.across(car, leg, car.s), left = leg.to - car.s;
+      this.lists[leg.i].push({ car, s: car.s, x, aim, soft: 0 });
+      car.a = Infinity;
+      if (left < NEAR && car.legs[1]) {
+        const then = car.legs[1];
+        if (leg.exit) this.lists[then.i].push({ car, s: -left, x: 0, aim: 0, soft: 0 });
+        else {
+          const [x, aim] = this.across(car, then, then.from);
+          this.lists[then.i].push({ car, s: then.from - left, x, aim, soft: left / NEAR });
+        }
+      }
+      let top = this.limit(leg.i, car.s);
+      if (leg.exit) top = Math.min(top, Math.sqrt(this.limit(car.legs[1].i, 0) ** 2 + 10 * left));
+      car.top = top * car.pace;
+    }
+    const A = 6, B = 7;
+    for (const l of this.lists) {
+      l.sort((a, b) => a.s - b.s || a.car.id - b.car.id);
+      for (let k = 0; k < l.length; k++) {
+        const me = l[k], { car } = me;
+        for (let n = k + 1; n < l.length && l[n].s - me.s < 600; n++) {
+          const o = l[n];
+          if (o.car === car || Math.abs(o.x - me.x) >= 8 && Math.abs(o.aim - me.aim) >= 8) continue;
+          const gap = Math.max(1, o.s - me.s - (o.car.long + car.long) / 2);
+          const want = 10 + Math.max(0, car.v * 1.1 + car.v * (car.v - o.car.v) / (2 * Math.sqrt(A * B)));
+          const soft = Math.max(me.soft, o.soft);
+          car.a = Math.min(car.a, Math.max(A * (1 - (want / gap) ** 2), soft ? -7 - 20 * (1 - soft) : -30));
+          break;
+        }
+      }
+    }
+    for (const car of this.cars) {
+      const a = Math.min(car.a, car.v > car.top ? -9 : A * (1 - (car.v / car.top) ** 4));
+      const v = Math.max(0, car.v + a * dt);
+      car.s += (car.v + v) / 2 * dt;
+      car.v = v;
+      while (car.legs.length && car.s >= car.legs[0].to) {
+        const over = car.s - car.legs.shift().to;
+        if (car.legs.length) car.s = car.legs[0].from + over;
+      }
+    }
+    const before = this.cars.length;
+    this.cars = this.cars.filter(c => c.legs.length);
+    this.arrived += before - this.cars.length;
+  }
+
+  // The bridges that a car is under, or about to be.
+  above(car) {
+    const { under } = this.d.strands[car.legs[0].i];
+    return under.filter(u => Math.abs(u[0] - car.s) < u[1] + car.long).map(u => u[2]);
+  }
+}
 </script>
 <script>
 const WASM = '@WASM@';
@@ -116,6 +284,7 @@ async function start() {
   stopPlay();
   team.forEach(w => w.terminate());
   team = [];
+  traffic = null;
   $('tools').disabled = true;
   $('link').hidden = true;
   $('bar').hidden = false;
@@ -177,6 +346,8 @@ function heard(d) {
       if (j.wanted) redraw();
       else if (playing) setTimeout(playOn, 90);
     });
+  } else if (d.type === 'traffic') {
+    if (!traffic) readyTraffic(d.data);
   } else if (d.type === 'saved') {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([d.all], { type: 'image/svg+xml' }));
@@ -208,6 +379,7 @@ function finish(d) {
   $('bar').hidden = true;
   $('tools').disabled = false;
   $('status').textContent = `All ${d.count} connections made in ${Math.round((performance.now() - j.began) / 1000)} seconds.`;
+  askTraffic();
 }
 
 // Swap a picture only once it is ready, so that nothing flickers.
@@ -282,6 +454,73 @@ function scale(by) {
 }
 $('in').onclick = () => scale(1.5);
 $('out').onclick = () => scale(1 / 1.5);
+
+// Traffic: cars on their own layer over the picture, cut away where they are under a bridge.
+const PAINT = ['#ff5a4d', '#4db4ff', '#7ee04a', '#d98bff', '#ffb326', '#35e0d0', '#ff7fb8', '#9aa4ff', '#fff06a', '#ffffff', '#ff9b6b', '#8fd0a8'];
+const HURRY = 3; // Traffic runs this much faster than life.
+let traffic = null, shapes = [], lastFrame = 0, due = 0;
+// Never more than one frame waiting, however often traffic is switched on and off.
+function nextFrame() { due ||= requestAnimationFrame(frame); }
+function askTraffic() {
+  if ($('cars').checked && !traffic && job && job.count !== undefined) team[job.winner].postMessage({ type: 'traffic' });
+}
+function readyTraffic(d) {
+  traffic = new Traffic(d);
+  traffic.busy = $('busy').value / 100;
+  const all = `M-9999 -9999H${d.page + 9999}V${d.page + 9999}H-9999Z`;
+  shapes = d.decks.map(p => new Path2D(all + p));
+  for (let i = 0; i < 700; i++) traffic.step(0.1);
+  nextFrame();
+}
+function frame(now) {
+  due = 0;
+  const canvas = $('layer'), c = canvas.getContext('2d'), view = $('view').getBoundingClientRect(), map = $('map').getBoundingClientRect();
+  const sharp = Math.min(2, window.devicePixelRatio || 1), w = Math.round(view.width * sharp), h = Math.round(view.height * sharp);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, w, h);
+  if (!traffic || !$('cars').checked) return lastFrame = 0;
+  nextFrame();
+  const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) * HURRY : 0;
+  lastFrame = now;
+  // Part of the way through a replay some roads are missing, so the cars wait.
+  if (+$('step').value < job.count) return;
+  const steps = Math.ceil(dt / 0.06);
+  for (let i = 0; i < steps; i++) traffic.step(dt / steps);
+  const feet = map.width * sharp / traffic.d.page;
+  const base = [feet, 0, 0, feet, (map.left - view.left) * sharp, (map.top - view.top) * sharp];
+  // Zoomed out, cars are drawn a little larger than life.
+  const wide = Math.min(11, Math.max(7, 2.6 * sharp / feet)), extra = Math.min(12, Math.max(0, 5.5 * sharp / feet - 18));
+  for (const car of traffic.cars) {
+    const p = traffic.pose(car), px = p.x * feet + base[4], py = p.y * feet + base[5];
+    if (px < -40 || py < -40 || px > w + 40 || py > h + 40) continue;
+    const above = traffic.above(car), long = car.long + extra;
+    c.setTransform(...base);
+    if (above.length) {
+      c.save();
+      for (const k of above) c.clip(shapes[k], 'evenodd');
+    }
+    c.translate(p.x, p.y);
+    c.rotate(p.th);
+    c.fillStyle = '#0006';
+    c.fillRect(-long / 2 - 1, -wide / 2 - 1, long + 2, wide + 2);
+    c.fillStyle = PAINT[car.to];
+    c.fillRect(-long / 2, -wide / 2, long, wide);
+    if (feet > 0.35 * sharp) {
+      c.fillStyle = '#1d2a33';
+      if (car.long > 40) c.fillRect(long / 2 - 11, -wide / 2, 1.5, wide);
+      c.fillRect(long / 2 - 6, -wide / 2 + 0.8, 2.5, wide - 1.6);
+      if (car.long < 40) c.fillRect(-long / 2 + 2, -wide / 2 + 0.8, 1.6, wide - 1.6);
+    }
+    if (above.length) c.restore();
+  }
+}
+$('cars').onchange = () => {
+  $('busyRow').hidden = !$('cars').checked;
+  if (traffic) nextFrame();
+  else askTraffic();
+};
+$('busy').oninput = () => { if (traffic) traffic.busy = $('busy').value / 100; };
 
 readHash();
 if (location.hash !== hash()) history.replaceState(null, '', hash());

@@ -21,6 +21,9 @@ crates/web/build.sh && open target/web/index.html    # the web page
   `wasm32-unknown-unknown` Rust target and Python 3 to build. It has a replay of the growth, SVG export, and
   links that hold the settings, such as `#r8-s42-d50`. Such a link gives the same picture on any computer, but
   not the one the command line gives for that seed: in the page the eight growths never copy each other.
+- Traffic in the page: `crates/core/src/traffic.rs` lists lanes, joints, speeds and bridges, and the `Traffic`
+  class in `crates/web/page.html` drives cars over them. They keep their distance, make room before a merge and
+  slow down for curves. They run at three times life speed, and their color shows the road they are leaving by.
 - Every push to `main` rebuilds the page and publishes it to GitHub Pages (`.github/workflows/pages.yml`).
 - Any road count from 3 to 12 works. On an 8-core Mac a picture takes about 2 s for 3 roads, 5 s for 4,
   15 to 20 s for 5 to 8 and 30 to 45 s for 12, using all cores.

@@ -2,7 +2,7 @@
 //! out through a pointer and a length. Each worker on the page runs its own copy of this
 //! module, and each copy grows one interchange.
 
-use interchange_core::{finish, grow::Solo, render, Interchange};
+use interchange_core::{finish, grow::Solo, render, traffic, Interchange};
 use std::cell::RefCell;
 
 #[derive(Default)]
@@ -48,7 +48,8 @@ pub extern "C" fn take() -> u32 {
 }
 
 /// Draw into the text buffer and return its length. `part` is 0 for everything, 1 for the
-/// landscape, 2 for the roads; only the first `count` roads and ramps are drawn.
+/// landscape, 2 for the roads, of which only the first `count` are drawn, and 3 for what cars
+/// need to know, as JSON.
 #[no_mangle]
 pub extern "C" fn draw(part: u32, count: u32, by_route: u32) -> u32 {
     with(|s| {
@@ -57,6 +58,7 @@ pub extern "C" fn draw(part: u32, count: u32, by_route: u32) -> u32 {
         s.text = match part {
             1 => render::ground_svg(&d.network, s.seed),
             2 => render::roads_svg(&d.network.first(count as usize), &d.heights, color),
+            3 => traffic::json(&d.network, &d.heights),
             _ => render::svg(&d.network, &d.heights, s.seed, color),
         };
         s.text.len() as u32

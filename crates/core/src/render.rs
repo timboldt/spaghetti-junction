@@ -201,6 +201,16 @@ fn half_lanes(st: &Strand, s: f64) -> f64 {
     st.half_lanes() + ROOMY * t * t * (3.0 - 2.0 * t)
 }
 
+/// The bridges of strand `i`: from where to where, and their outline as path data.
+pub fn deck_shapes(net: &Network, tall: &Heights, i: usize) -> Vec<(usize, f64, f64, String)> {
+    let shape = |a, b| {
+        let mut o = String::new();
+        ribbon(net, i, a, b, EDGE + 1.0, RAIL, &mut o);
+        o.split('"').nth(1).unwrap_or_default().to_string()
+    };
+    spans(net, tall, i).into_iter().map(|(_, i, a, b, _)| (i, a, b, shape(a, b))).collect()
+}
+
 /// How much of an extra lane is open beside strand `st` at station `s`, from 0 to 1.
 fn aux(st: &Strand, s: f64, side: f64) -> f64 {
     let mut w: f64 = 0.0;

@@ -11,6 +11,7 @@ pub mod place;
 pub mod render;
 pub mod rng;
 pub mod search;
+pub mod traffic;
 pub mod validator;
 
 pub struct Interchange {

@@ -160,7 +160,7 @@ class Traffic {
   at(i, s) {
     const { every } = this.d, { xy, len } = this.d.strands[i];
     const last = xy.length / 2 - 1, k = Math.min(last - 1, Math.max(0, Math.floor(s / every)));
-    const start = k * every, t = (s - start) / (Math.min(len, start + every) - start);
+    const start = k * every, t = Math.min(1, (s - start) / Math.max(0.1, Math.min(len, start + every) - start));
     return [xy[2 * k] + (xy[2 * k + 2] - xy[2 * k]) * t, xy[2 * k + 1] + (xy[2 * k + 3] - xy[2 * k + 1]) * t];
   }
   // Middle of the car on the page, and the way it points.

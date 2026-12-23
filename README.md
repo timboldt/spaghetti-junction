@@ -6,6 +6,8 @@ exit with interstate-style ramps. No traffic lights, no roundabouts, and **no we
 (traffic never has to cross another stream to reach its exit). Crossings are fine —
 they're drawn as over/under bridges.
 
+**[Try it in your browser](https://timboldt.github.io/spaghetti-junction/)**
+
 ## Run it
 
 ```sh
@@ -19,6 +21,7 @@ crates/web/build.sh && open target/web/index.html    # the web page
   `wasm32-unknown-unknown` Rust target and Python 3 to build. It has a replay of the growth, SVG export, and
   links that hold the settings, such as `#r8-s42-d50`. Such a link gives the same picture on any computer, but
   not the one the command line gives for that seed: in the page the eight growths never copy each other.
+- Every push to `main` rebuilds the page and publishes it to GitHub Pages (`.github/workflows/pages.yml`).
 - Any road count from 3 to 12 works. On an 8-core Mac a picture takes about 2 s for 3 roads, 5 s for 4,
   15 to 20 s for 5 to 8 and 30 to 45 s for 12, using all cores.
 - `--density` runs from 0, spread out, to 1, a dense tangle. The default is 0.5. It shrinks the page while curves

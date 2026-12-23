@@ -374,7 +374,9 @@ function finish(d) {
   const j = job;
   team.forEach((w, k) => { if (k !== j.winner) w.terminate(); });
   j.count = d.count;
-  $('step').max = $('step').value = d.count;
+  // The maximum first: a slider won't go past the one it has.
+  $('step').max = d.count;
+  $('step').value = d.count;
   $('stepOut').textContent = `${d.count} of ${d.count}`;
   $('bar').hidden = true;
   $('tools').disabled = false;
